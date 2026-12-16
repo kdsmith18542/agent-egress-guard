@@ -127,6 +127,7 @@
 - EG-404 integration with agent harness launchers.
 - EG-405 spend estimates from provider pricing tables.
 - EG-406 optional team sync/policy sharing.
+- EG-407 TLS interoperability with post-quantum hybrid key exchange: keep the proxy on Go `crypto/tls` defaults (do not pin TLS 1.2, cipher suites or curve preferences), add a compatibility test where a client negotiates a hybrid group such as X25519MLKEM768 through the proxy, and check that neither proxy leg downgrades the handshake. Keep classical per-session CAs; PQC certificates and custom ML-KEM code are out of scope. Audit logging stays metadata-only, so there is no harvest-now-decrypt-later store to re-encrypt.
 
 ## Definition of done
 

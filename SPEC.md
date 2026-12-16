@@ -132,7 +132,7 @@ schemas/                    policy schema; audit event shape (docs)
 examples/                   example policies
 ```
 
-- **Language:** Go. Use `crypto/tls`, `crypto/x509`, `net/http` and a proven proxy/MITM implementation pattern rather than inventing TLS handling. Keep certificate handling auditable.
+- **Language:** Go. Use `crypto/tls`, `crypto/x509`, `net/http` and a proven proxy/MITM implementation pattern rather than inventing TLS handling. Keep certificate handling auditable. Stay on Go's TLS defaults rather than pinning TLS versions, cipher suites or curve preferences so clients and upstreams that negotiate post-quantum hybrid key exchange (for example X25519MLKEM768) continue to work on both proxy legs; keep the per-session CA classical for now.
 - **Per-session trust:** generate a session CA and leaf certs in memory; pass CA paths to the child via env vars where supported (SSL_CERT_FILE, NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE, etc.). Installing into system stores should be opt-in with clear warnings and clean removal; prefer per-process env.
 - **Platforms:** Windows 11 native/PowerShell and WSL2 first for the prototype, because many local agent users on Windows lack Unix-style tools; Linux for CI. macOS later. Child process handling differs per Windows/WSL boundary; document which environment the wrapper runs in.
 - **Secrets:** OS keychain via a Go keychain library; never write plaintext credentials to policy files, logs, or command line. Do not persist proxy bodies by default.
