@@ -1,0 +1,164 @@
+{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:coding-agent-default",
+  "name": "Coding-agent default",
+  "description": "Example local policy for a coding agent. Uses OS keychain references, never literal credentials.",
+  "default_action": "ask",
+  "destinations": [
+    {
+      "id": "openai",
+      "host": "api.openai.com",
+      "ports": [
+        443
+      ],
+      "scheme": "https",
+      "action": "allow",
+      "reason": "Model API",
+      "credential_ref": "keychain:openai-dev"
+    },
+    {
+      "id": "anthropic",
+      "host": "api.anthropic.com",
+      "ports": [
+        443
+      ],
+      "scheme": "https",
+      "action": "allow",
+      "reason": "Model API",
+      "credential_ref": "keychain:anthropic-dev"
+    },
+    {
+      "id": "github",
+      "host": "github.com",
+      "ports": [
+        443
+      ],
+      "scheme": "https",
+      "action": "allow",
+      "reason": "Git and release operations"
+    },
+    {
+      "id": "raw-githubusercontent",
+      "host": "raw.githubusercontent.com",
+      "ports": [
+        443
+      ],
+      "scheme": "https",
+      "action": "allow",
+      "reason": "Fetching pinned source files"
+    },
+    {
+      "id": "npm-registry",
+      "host": "registry.npmjs.org",
+      "ports": [
+        443
+      ],
+      "scheme": "https",
+      "action": "allow",
+      "reason": "Package installation when enabled"
+    },
+    {
+      "id": "pypi",
+      "host": "pypi.org",
+      "ports": [
+        443
+      ],
+      "scheme": "https",
+      "action": "allow",
+      "reason": "Package installation when enabled"
+    },
+    {
+      "id": "pythonhosted",
+      "host": "files.pythonhosted.org",
+      "ports": [
+        443
+      ],
+      "scheme": "https",
+      "action": "allow",
+      "reason": "Package downloads when enabled"
+    },
+    {
+      "id": "metadata-endpoint",
+      "host": "169.254.169.254",
+      "ports": [
+        80,
+        443
+      ],
+      "scheme": "any",
+      "action": "deny",
+      "reason": "Cloud metadata endpoints are never required by this preset"
+    },
+    {
+      "id": "unrecognized-example-domain",
+      "host": "*.example.com",
+      "ports": [
+        443
+      ],
+      "scheme": "https",
+      "action": "ask",
+      "reason": "Non-allowlisted example domain"
+    }
+  ],
+  "limits": {
+    "max_requests_per_minute": 120,
+    "max_concurrent_requests": 8,
+    "max_total_requests": 5000,
+    "max_retries_per_request": 3,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5,
+    "max_spend_usd": 5.0
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [
+      {
+        "name": "openai-style-key",
+        "regex": "sk-[A-Za-z0-9_-]{20,}",
+        "action": "block"
+      },
+      {
+        "name": "github-token",
+        "regex": "gh[pousr]_[A-Za-z0-9]{20,}",
+        "action": "block"
+      },
+      {
+        "name": "aws-access-key-id",
+        "regex": "AKIA[0-9A-Z]{16}",
+        "action": "block"
+      }
+    ],
+    "headers": [
+      "Authorization",
+      "Proxy-Authorization",
+      "Cookie",
+      "X-Api-Key"
+    ],
+    "body_scan": true
+  },
+  "credentials": {
+    "enabled": true,
+    "provider": "os_keychain",
+    "entries": [
+      {
+        "ref": "keychain:openai-dev",
+        "destination_id": "openai",
+        "header": "Authorization",
+        "prefix": "Bearer "
+      },
+      {
+        "ref": "keychain:anthropic-dev",
+        "destination_id": "anthropic",
+        "header": "x-api-key"
+      }
+    ]
+  },
+  "approvals": {
+    "ask_first_time_per_destination": true,
+    "remember_for_session": true
+  },
+  "audit": {
+    "enabled": true,
+    "body_mode": "none",
+    "retention_days": 7
+  }
+}

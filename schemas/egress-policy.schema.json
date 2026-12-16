@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agent-egress-guard:schema:egress-policy:0.1.0",
+  "title": "Agent Egress Guard Policy",
+  "description": "A local deterministic egress policy for an agent session. Credentials are references, never literal secrets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "policy_id",
+    "name",
+    "default_action",
+    "destinations",
+    "limits",
+    "redaction",
+    "audit"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.1.0"
+    },
+    "policy_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{2,127}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "default_action": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny",
+        "ask"
+      ]
+    },
+    "destinations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/destination"
+      }
+    },
+    "limits": {
+      "$ref": "#/$defs/limits"
+    },
+    "redaction": {
+      "$ref": "#/$defs/redaction"
+    },
+    "credentials": {
+      "$ref": "#/$defs/credentials"
+    },
+    "approvals": {
+      "$ref": "#/$defs/approvals"
+    },
+    "audit": {
+      "$ref": "#/$defs/audit"
+    }
+  },
+  "$defs": {
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "host",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$"
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ports": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "scheme": {
+          "type": "string",
+          "enum": [
+            "http",
+            "https",
+            "any"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "deny",
+            "ask"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "credential_ref": {
+          "type": "string"
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_requests_per_minute",
+        "max_concurrent_requests",
+        "max_total_requests",
+        "max_retries_per_request",
+        "loop_window_seconds",
+        "loop_repeat_threshold"
+      ],
+      "properties": {
+        "max_requests_per_minute": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_concurrent_requests": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_total_requests": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_retries_per_request": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "loop_window_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "loop_repeat_threshold": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "max_spend_usd": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "patterns",
+        "headers"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "patterns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pattern"
+          }
+        },
+        "headers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "body_scan": {
+          "type": "boolean"
+        }
+      }
+    },
+    "pattern": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "regex",
+        "action"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "regex": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "redact",
+            "block"
+          ]
+        }
+      }
+    },
+    "credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "entries"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string",
+          "enum": [
+            "os_keychain",
+            "none"
+          ]
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/credential"
+          }
+        }
+      }
+    },
+    "credential": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "destination_id",
+        "header"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque reference such as keychain:openai-dev; never the secret value."
+        },
+        "destination_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "header": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prefix": {
+          "type": "string"
+        }
+      }
+    },
+    "approvals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ask_first_time_per_destination": {
+          "type": "boolean"
+        },
+        "remember_for_session": {
+          "type": "boolean"
+        }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "body_mode",
+        "retention_days"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "body_mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "redacted",
+            "full"
+          ]
+        },
+        "retention_days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}
