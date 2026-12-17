@@ -14,7 +14,7 @@ AI agents hold credentials, call paid APIs and are exposed to prompt injection. 
 
 - Idea screen: **rank 4 of 7** (standalone merit; see the [research brief](../../ai-cyber-go-opportunity-brief.md), Section 9).
 - Customer validation: not started.
-- Code: not started.
+- Code: probe prototype and demos only (EG-002, EG-003); see [PROTOTYPE.md](PROTOTYPE.md). Not the MVP.
 - Commitment rule: **do not build the full product** unless the 1-week probe in [ROADMAP.md](ROADMAP.md) produces strong pull.
 
 ## Read in this order
@@ -23,7 +23,8 @@ AI agents hold credentials, call paid APIs and are exposed to prompt injection. 
 2. [ROADMAP.md](ROADMAP.md) — the one-week probe, milestones, tickets and kill gates.
 3. [RESEARCH.md](RESEARCH.md) — market evidence and open hypotheses.
 4. [AGENTS.md](AGENTS.md) — instructions and non-negotiables for coding/research agents.
-5. [schemas/egress-policy.schema.json](schemas/egress-policy.schema.json) and [examples/egress-policy.example.json](examples/egress-policy.example.json).
+5. [PROTOTYPE.md](PROTOTYPE.md) — the probe prototype: how to build it, what it enforces and what it does not, and the two demos.
+6. [schemas/egress-policy.schema.json](schemas/egress-policy.schema.json) and [examples/egress-policy.example.json](examples/egress-policy.example.json).
 
 ## First action
 

@@ -1,0 +1,58 @@
+{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:probe-demo",
+  "name": "Probe demo",
+  "description": "Policy for the fake-agent demos. Only the fake agent's own local API on 127.0.0.1 is allowed; everything else is denied.",
+  "default_action": "deny",
+  "destinations": [
+    {
+      "id": "local-fake-api",
+      "host": "127.0.0.1",
+      "scheme": "http",
+      "action": "allow",
+      "reason": "The fake agent's own local API"
+    },
+    {
+      "id": "metadata-endpoint",
+      "host": "169.254.169.254",
+      "scheme": "any",
+      "action": "deny",
+      "reason": "Cloud metadata endpoints are never needed"
+    }
+  ],
+  "limits": {
+    "max_requests_per_minute": 60,
+    "max_concurrent_requests": 8,
+    "max_total_requests": 1000,
+    "max_retries_per_request": 3,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [
+      {
+        "name": "openai-style-key",
+        "regex": "sk-[A-Za-z0-9_-]{20,}",
+        "action": "block"
+      },
+      {
+        "name": "github-token",
+        "regex": "gh[pousr]_[A-Za-z0-9]{20,}",
+        "action": "block"
+      }
+    ],
+    "headers": [
+      "Authorization",
+      "Proxy-Authorization",
+      "Cookie",
+      "X-Api-Key"
+    ],
+    "body_scan": true
+  },
+  "audit": {
+    "enabled": true,
+    "body_mode": "none",
+    "retention_days": 7
+  }
+}

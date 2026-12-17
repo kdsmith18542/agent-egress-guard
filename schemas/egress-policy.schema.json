@@ -109,7 +109,9 @@
           "type": "string"
         },
         "credential_ref": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^keychain:[A-Za-z0-9._-]{1,64}$",
+          "description": "Keychain reference such as keychain:openai-dev; never the secret value."
         }
       }
     },
@@ -248,8 +250,8 @@
       "properties": {
         "ref": {
           "type": "string",
-          "minLength": 1,
-          "description": "Opaque reference such as keychain:openai-dev; never the secret value."
+          "pattern": "^keychain:[A-Za-z0-9._-]{1,64}$",
+          "description": "Keychain reference such as keychain:openai-dev; never the secret value."
         },
         "destination_id": {
           "type": "string",
