@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/agent-egress-guard/internal/audit"
 	"github.com/kdsmith18542/agent-egress-guard/internal/policy"
 )
 
@@ -32,6 +35,27 @@ func TestMain(m *testing.M) {
 	case "sleep":
 		fmt.Printf("HTTP_PROXY=%s\n", os.Getenv("HTTP_PROXY"))
 		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	case "request":
+		pu, err := url.Parse(os.Getenv("HTTP_PROXY"))
+		if err != nil {
+			os.Exit(2)
+		}
+		c := &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: &http.Transport{Proxy: http.ProxyURL(pu)},
+		}
+		resp, err := c.Get("http://blocked.invalid/")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			fmt.Fprintln(os.Stderr, resp.Status)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 	os.Exit(3)
@@ -181,6 +205,36 @@ func TestCancelStopsChildAndProxy(t *testing.T) {
 	if c, err := net.DialTimeout("tcp", u.Host, 500*time.Millisecond); err == nil {
 		c.Close()
 		t.Fatal("proxy still listening after cancel")
+	}
+}
+
+type failingLogWriter struct{}
+
+func (failingLogWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestLogWriteFailureWarnsWithoutChangingExitCode(t *testing.T) {
+	p, err := policy.Parse([]byte(pol))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EG_HELPER", "request")
+	var out, errb bytes.Buffer
+	code, err := Run(context.Background(), Options{
+		Policy: p, LogPath: filepath.Join(t.TempDir(), "ignored.jsonl"),
+		Args: []string{os.Args[0]}, Stdout: &out, Stderr: &errb,
+		openLog: func(string) (*audit.Log, error) {
+			return audit.New(failingLogWriter{}), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	got := errb.String()
+	if !strings.Contains(got, "warning: session log could not be written") || !strings.Contains(got, "disk full") {
+		t.Fatalf("missing log write warning in stderr: %q", got)
 	}
 }
 

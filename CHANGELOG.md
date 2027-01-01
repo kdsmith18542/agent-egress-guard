@@ -26,6 +26,7 @@ Notable changes to Agent Egress Guard. There are no releases or version tags yet
 - Plain-HTTP request trailers are no longer forwarded; previously they bypassed header/body scanning when `body_scan` was off.
 - Secret patterns now check plain-HTTP header names as well as values; a matching header name is blocked because it cannot be redacted.
 - Policy JSON with duplicate object keys, at the top level or nested, is rejected instead of letting the last value win.
+- If a session log write fails after opening, the guard prints a warning to stderr when the session exits without changing the command's exit code.
 - Added regression tests for audit log JSONL appends and file permissions, policy trailing data, and proxy/child cleanup after session cancellation.
 
 ### Known limitations
