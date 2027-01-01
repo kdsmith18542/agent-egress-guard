@@ -42,6 +42,9 @@ func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var sb strings.Builder
 	sb.WriteString(r.Method + " " + r.URL.String() + "\n")
 	_ = r.Header.Write(&sb)
+	for name, vals := range r.Trailer {
+		sb.WriteString("Trailer:" + name + ": " + strings.Join(vals, " ") + "\n")
+	}
 	sb.Write(b)
 	rc.mu.Lock()
 	rc.seen = append(rc.seen, sb.String())
@@ -208,6 +211,27 @@ func TestStreamedResponseIsNotHeldBack(t *testing.T) {
 	rest, err := io.ReadAll(resp.Body)
 	if err != nil || string(rest) != "last\n" {
 		t.Fatalf("rest of the stream: %q, %v", rest, err)
+	}
+}
+
+func TestRequestTrailersAreNotForwarded(t *testing.T) {
+	e := setup(t, testPolicy)
+	req, err := http.NewRequest("POST", e.upURL+"/trailer", strings.NewReader("body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = -1
+	req.Trailer = http.Header{"X-Trailer": []string{"trailer-value"}}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("got %d, want 200", resp.StatusCode)
+	}
+	if strings.Contains(e.up.all(), "trailer-value") {
+		t.Fatal("request trailer was forwarded")
 	}
 }
 

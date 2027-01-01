@@ -61,7 +61,7 @@ For traffic that reaches the proxy:
 ### Secret patterns
 
 - Matching is best-effort. Secrets that are compressed, encoded, split, or not covered by a pattern pass through.
-- Header names are not checked. Request trailers are dropped when `body_scan` is on and forwarded unscanned when it is off.
+- Header names are not checked. Request trailers are not forwarded.
 - Responses are not scanned.
 
 ### Policy fields with no effect
