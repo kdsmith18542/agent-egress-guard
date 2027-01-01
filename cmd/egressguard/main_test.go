@@ -332,6 +332,30 @@ func TestHelperProcess(t *testing.T) {
 			fmt.Printf("%s=%s\n", key, os.Getenv(key))
 		}
 		os.Exit(0)
+	case "redact-path":
+		secret := os.Getenv("EG_TEST_SECRET")
+		target := os.Getenv("EG_TEST_TARGET")
+		if secret == "" || target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_SECRET or EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get(target + "/v1/" + secret)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fmt.Fprintf(os.Stderr, "path redact request got %d\n", resp.StatusCode)
+			os.Exit(4)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -1111,6 +1135,67 @@ func TestRunEndToEndHeaderSecretBlocked(t *testing.T) {
 		rec["host"] != "127.0.0.1" || rec["path"] != "/v1/header-check" ||
 		rec["status"] != float64(403) {
 		t.Fatalf("unexpected header-secret audit record: %v", rec)
+	}
+}
+
+func TestRunEndToEndPathRedacted(t *testing.T) {
+	pathCh := make(chan string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pathCh <- r.URL.Path
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-redact-" + hex.EncodeToString(raw)
+
+	dir := t.TempDir()
+	policyPath := writeRedactPolicy(t, dir)
+	logPath := filepath.Join(dir, "path-redact.jsonl")
+	t.Setenv("EG_TEST_HELPER", "redact-path")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	t.Setenv("EG_TEST_SECRET", secret)
+
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	select {
+	case got := <-pathCh:
+		if got != "/v1/[REDACTED:redact-key]" {
+			t.Fatalf("upstream path = %q, want placeholder", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream did not receive the path request")
+	}
+	if strings.Contains(errb.String(), secret) {
+		t.Fatalf("fake secret leaked to stderr: %s", errb.String())
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logText := string(data)
+	if strings.Contains(logText, secret) {
+		t.Fatalf("fake secret leaked into audit log: %s", logText)
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	if rec["decision"] != "allow" || rec["rule"] != "local-upstream" ||
+		rec["host"] != "127.0.0.1" || rec["path"] != "/v1/[REDACTED:redact-key]" ||
+		rec["status"] != float64(200) {
+		t.Fatalf("unexpected path-redact audit record: %v", rec)
+	}
+	redacted, ok := rec["redacted"].([]any)
+	if !ok || len(redacted) != 1 || redacted[0] != "redact-key" {
+		t.Fatalf("audit record missing redacted pattern name: %v", rec)
 	}
 }
 
