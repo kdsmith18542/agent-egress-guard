@@ -196,6 +196,59 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(6)
 		}
 		os.Exit(0)
+	case "limit":
+		target := os.Getenv("EG_TEST_TARGET")
+		mode := os.Getenv("EG_TEST_LIMIT_MODE")
+		allowed := 2
+		switch mode {
+		case "loop":
+		case "perminute":
+			allowed = 3
+		default:
+			fmt.Fprintln(os.Stderr, "bad EG_TEST_LIMIT_MODE")
+			os.Exit(2)
+		}
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		for i := 0; i < 5; i++ {
+			var req *http.Request
+			if mode == "loop" {
+				req, err = http.NewRequest(http.MethodPost, target+"/v1/charge", strings.NewReader(`{"amount":1}`))
+			} else {
+				req, err = http.NewRequest(http.MethodGet, fmt.Sprintf("%s/v1/req/%d", target, i), nil)
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(3)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(3)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			want := http.StatusOK
+			if i >= allowed {
+				want = http.StatusTooManyRequests
+			}
+			if resp.StatusCode != want {
+				fmt.Fprintf(os.Stderr, "request %d status = %d, want %d\n", i, resp.StatusCode, want)
+				os.Exit(4)
+			}
+			if want == http.StatusTooManyRequests && resp.Header.Get("X-Egressguard-Reason") == "" {
+				fmt.Fprintln(os.Stderr, "429 response missing reason header")
+				os.Exit(5)
+			}
+		}
+		os.Exit(0)
 	}
 	os.Exit(3)
 }
@@ -277,6 +330,31 @@ const e2eConnectPolicy = `{
     "patterns": [],
     "headers": [],
     "body_scan": true
+  },
+  "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eLimitPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-limit-test",
+  "name": "e2e limit test",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "local-upstream", "host": "127.0.0.1", "scheme": "http", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": %d,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": %d
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [],
+    "headers": [],
+    "body_scan": false
   },
   "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
 }`
@@ -758,6 +836,70 @@ func TestRunEndToEndStreamingPlainHTTP(t *testing.T) {
 	records := readAuditRecords(t, logPath)
 	if len(records) != 1 || records[0]["decision"] != "allow" || records[0]["path"] != "/stream" {
 		t.Fatalf("unexpected streaming audit records: %v", records)
+	}
+}
+
+func TestRunEndToEndLimits(t *testing.T) {
+	tests := []struct {
+		name       string
+		mode       string
+		perMinute  int
+		loopThresh int
+		allowed    int
+		limitRule  string
+	}{
+		{"loop threshold", "loop", 50, 3, 2, "loop_repeat_threshold"},
+		{"per-minute cap", "perminute", 3, 10, 3, "max_requests_per_minute"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int64
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				_, _ = io.WriteString(w, "ok")
+			}))
+			defer upstream.Close()
+
+			dir := t.TempDir()
+			policyPath := writePolicyFile(t, dir, fmt.Sprintf(e2eLimitPolicy, tc.perMinute, tc.loopThresh))
+			logPath := filepath.Join(dir, "limit.jsonl")
+			t.Setenv("EG_TEST_HELPER", "limit")
+			t.Setenv("EG_TEST_TARGET", upstream.URL)
+			t.Setenv("EG_TEST_LIMIT_MODE", tc.mode)
+
+			var out, errb bytes.Buffer
+			code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+			if code != 0 {
+				t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+			}
+			if hits.Load() != int64(tc.allowed) {
+				t.Fatalf("upstream received %d requests, want %d", hits.Load(), tc.allowed)
+			}
+			records := readAuditRecords(t, logPath)
+			if len(records) != 5 {
+				t.Fatalf("got %d audit records, want 5: %v", len(records), records)
+			}
+			allowed, limited := 0, 0
+			for _, rec := range records {
+				switch rec["decision"] {
+				case "allow":
+					allowed++
+					if rec["status"] != float64(200) {
+						t.Fatalf("unexpected allow record: %v", rec)
+					}
+				case "limit":
+					limited++
+					if rec["status"] != float64(429) || rec["rule"] != tc.limitRule {
+						t.Fatalf("unexpected limit record: %v", rec)
+					}
+				default:
+					t.Fatalf("unexpected audit decision: %v", rec)
+				}
+			}
+			if allowed != tc.allowed || limited != 5-tc.allowed {
+				t.Fatalf("decisions allow=%d limit=%d, want allow=%d limit=%d (records %v)", allowed, limited, tc.allowed, 5-tc.allowed, records)
+			}
+		})
 	}
 }
 
