@@ -43,7 +43,7 @@ The policy format is [schemas/egress-policy.schema.json](schemas/egress-policy.s
 | Destination allow / deny by host, port, scheme | Yes | Yes |
 | Unknown hosts use `default_action` | Yes | Yes |
 | `ask` | Treated as deny (there are no prompts) | Same |
-| Secret patterns (`block` / `redact`) | URL, header values, body when `body_scan` is on | Host name only (block patterns) |
+| Secret patterns (`block` / `redact`) | URL, header names and values, body when `body_scan` is on | Host name only (block patterns) |
 | Requests per minute, total per session | Yes | Yes (one per tunnel) |
 | Loop detection (same method, URL and body repeated) | Yes | No: contents are not visible |
 | Local JSONL log | Yes | Yes, marked `"uninspected": true` |

@@ -27,7 +27,7 @@ For traffic that reaches the proxy:
 | Host, port and scheme rules | Yes | Yes, as scheme `https` |
 | Requests per minute and per session | Each request | Each tunnel |
 | Loop detection | Same method, URL and body | No |
-| Secret patterns | URL, header values, and the body if `body_scan` is on | `block` patterns on the host name |
+| Secret patterns | URL, header names and values, and the body if `body_scan` is on | `block` patterns on the host name |
 
 - **Invalid policies stop the session.** Unknown fields, missing fields, bad patterns and credential references that are not `keychain:` names are errors, and the command does not start.
 - **Deny wins.** If several rules match, deny beats ask and ask beats allow. `ask` is treated as deny.
