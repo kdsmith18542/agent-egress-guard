@@ -322,6 +322,16 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(5)
 		}
 		os.Exit(0)
+	case "env-check":
+		for _, key := range []string{
+			"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+			"http_proxy", "https_proxy", "all_proxy",
+			"HtTp_PrOxY", "HttPs_PrOxY", "All_Proxy",
+			"NO_PROXY", "no_proxy", "No_Proxy", "EGRESSGUARD_SESSION",
+		} {
+			fmt.Printf("%s=%s\n", key, os.Getenv(key))
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -518,6 +528,31 @@ const e2eLimitPolicy = `{
     "body_scan": false
   },
   "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eNoAuditPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-no-audit-test",
+  "name": "e2e no audit test",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "local-upstream", "host": "127.0.0.1", "scheme": "http", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [],
+    "headers": [],
+    "body_scan": false
+  },
+  "audit": {"enabled": false, "body_mode": "none", "retention_days": 1}
 }`
 
 const e2eHeaderNamePolicy = `{
@@ -1137,6 +1172,79 @@ func TestRunEndToEndHeaderRedacted(t *testing.T) {
 	redacted, ok := rec["redacted"].([]any)
 	if !ok || len(redacted) != 1 || redacted[0] != "redact-key" {
 		t.Fatalf("audit record missing redacted pattern name: %v", rec)
+	}
+}
+
+func TestRunEndToEndAuditDisabledAndChildEnv(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := writePolicyFile(t, dir, e2eNoAuditPolicy)
+	logPath := filepath.Join(dir, "should-not-exist.jsonl")
+	t.Setenv("EG_TEST_HELPER", "env-check")
+	t.Setenv("HTTP_PROXY", "http://stale.invalid:1")
+	t.Setenv("HTTPS_PROXY", "http://stale.invalid:2")
+	t.Setenv("ALL_PROXY", "http://stale.invalid:3")
+	t.Setenv("http_proxy", "http://stale.invalid:4")
+	t.Setenv("https_proxy", "http://stale.invalid:5")
+	t.Setenv("all_proxy", "http://stale.invalid:6")
+	t.Setenv("HtTp_PrOxY", "http://stale.invalid:7")
+	t.Setenv("HttPs_PrOxY", "http://stale.invalid:8")
+	t.Setenv("All_Proxy", "http://stale.invalid:9")
+	t.Setenv("NO_PROXY", "stale.invalid")
+	t.Setenv("no_proxy", "stale.invalid")
+	t.Setenv("No_Proxy", "stale.invalid")
+
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("log file was created with audit disabled: stat err %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "policy.json" {
+		t.Fatalf("unexpected files in session dir: %v", entries)
+	}
+
+	vals := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("unexpected child env output %q", line)
+		}
+		vals[key] = value
+	}
+	proxyURL := vals["HTTP_PROXY"]
+	if proxyURL == "" {
+		t.Fatal("child did not receive HTTP_PROXY")
+	}
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User == nil || u.User.Username() != "egressguard" {
+		t.Fatalf("unexpected proxy URL %q: %v", proxyURL, err)
+	}
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		if vals[key] != proxyURL {
+			t.Fatalf("%s = %q, want %q", key, vals[key], proxyURL)
+		}
+	}
+	for _, key := range []string{"HtTp_PrOxY", "HttPs_PrOxY", "All_Proxy"} {
+		if value := vals[key]; value != "" && value != proxyURL {
+			t.Fatalf("%s = %q, want removed or replaced proxy", key, value)
+		}
+	}
+	for _, key := range []string{"NO_PROXY", "no_proxy", "No_Proxy"} {
+		if vals[key] != "" {
+			t.Fatalf("%s = %q, want empty", key, vals[key])
+		}
+	}
+	if vals["EGRESSGUARD_SESSION"] == "" {
+		t.Fatal("child did not receive EGRESSGUARD_SESSION")
+	}
+	if strings.Contains(out.String(), "stale.invalid") {
+		t.Fatalf("inherited proxy value survived: %s", out.String())
 	}
 }
 
