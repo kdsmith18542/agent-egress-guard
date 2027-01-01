@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/tls"
@@ -456,4 +457,171 @@ func basic(token string) string {
 	r, _ := http.NewRequest("GET", "http://x/", nil)
 	r.SetBasicAuth(ProxyUser, token)
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Basic ")
+}
+
+func TestSplitHostPortEdges(t *testing.T) {
+	tests := []struct {
+		name        string
+		in          string
+		defaultPort int
+		wantHost    string
+		wantPort    int
+		wantErr     bool
+	}{
+		{"explicit port and case", "Example.COM:8080", 0, "example.com", 8080, false},
+		{"default port", "api.example.com", 80, "api.example.com", 80, false},
+		{"trailing dot", "api.example.com.:443", 0, "api.example.com", 443, false},
+		{"ipv4", "127.0.0.1:8080", 0, "127.0.0.1", 8080, false},
+		{"ipv6 explicit", "[2001:DB8::1]:443", 0, "2001:db8::1", 443, false},
+		{"ipv6 default", "[2001:DB8::1]", 80, "2001:db8::1", 80, false},
+		{"missing port no default", "example.com", 0, "", 0, true},
+		{"empty host with port", ":80", 0, "", 0, true},
+		{"empty", "", 80, "", 0, true},
+		{"port zero", "example.com:0", 0, "", 0, true},
+		{"port too high", "example.com:65536", 0, "", 0, true},
+		{"non-numeric port", "example.com:https", 0, "", 0, true},
+		{"numeric short host", "127.1:80", 0, "", 0, true},
+		{"non-ascii host", "bücher.example:443", 0, "", 0, true},
+		{"bracket mismatch", "[::1:80", 0, "", 0, true},
+		{"negative default port", "example.com", -1, "", 0, true},
+		{"too high default port", "example.com", 70000, "", 0, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			host, port, err := splitHostPort(tc.in, tc.defaultPort)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("splitHostPort(%q,%d) error = %v, wantErr %v", tc.in, tc.defaultPort, err, tc.wantErr)
+			}
+			if host != tc.wantHost || port != tc.wantPort {
+				t.Fatalf("splitHostPort(%q,%d) = (%q,%d), want (%q,%d)", tc.in, tc.defaultPort, host, port, tc.wantHost, tc.wantPort)
+			}
+		})
+	}
+}
+
+func TestRemoveHopHeaders(t *testing.T) {
+	h := http.Header{}
+	for _, name := range hopHeaders {
+		h.Set(name, "hop")
+	}
+	h.Set("Connection", "X-Custom-Hop, X-Another-Hop")
+	h.Add("Connection", "close, ,X-Third-Hop")
+	h.Set("X-Custom-Hop", "secret")
+	h.Set("X-Another-Hop", "secret")
+	h.Set("X-Third-Hop", "secret")
+	h.Set("X-Keep", "keep-me")
+	h.Set("Authorization", "Bearer keep-me")
+	removeHopHeaders(h)
+	for _, name := range append(hopHeaders, "X-Custom-Hop", "X-Another-Hop", "X-Third-Hop") {
+		if _, ok := h[http.CanonicalHeaderKey(name)]; ok {
+			t.Fatalf("hop header %q was not removed", name)
+		}
+	}
+	if h.Get("X-Keep") != "keep-me" || h.Get("Authorization") != "Bearer keep-me" {
+		t.Fatalf("end-to-end headers changed: %v", h)
+	}
+}
+
+func TestRawProxyRequestStripsCredentialsAndHopHeaders(t *testing.T) {
+	e := setup(t, testPolicy)
+	u, err := url.Parse(e.upURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", e.srv.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	raw := "GET " + e.upURL + "/raw HTTP/1.1\r\n" +
+		"Host: " + u.Host + "\r\n" +
+		"Proxy-Authorization: Basic " + basic(e.srv.opts.Token) + "\r\n" +
+		"Proxy-Authenticate: Basic realm=\"leak\"\r\n" +
+		"Connection: X-Hop, close\r\n" +
+		"X-Hop: hop-secret\r\n" +
+		"X-Keep: keep-me\r\n\r\n"
+	if _, err := conn.Write([]byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "upstream-ok" {
+		t.Fatalf("got %d %q", resp.StatusCode, body)
+	}
+	seen := e.up.all()
+	lower := strings.ToLower(seen)
+	for _, bad := range []string{
+		"proxy-authorization", strings.ToLower(e.srv.opts.Token),
+		"proxy-authenticate", "x-hop", "hop-secret",
+	} {
+		if strings.Contains(lower, bad) {
+			t.Fatalf("upstream saw %q: %s", bad, seen)
+		}
+	}
+	if !strings.Contains(seen, "X-Keep") || !strings.Contains(seen, "keep-me") {
+		t.Fatalf("end-to-end header missing upstream: %s", seen)
+	}
+}
+
+func FuzzSplitHostPort(f *testing.F) {
+	f.Add("api.example.com:443", 0)
+	f.Add("[::1]", 80)
+	f.Add("127.1:80", 0)
+	f.Add("example.com:99999", 0)
+	f.Add("", 0)
+	f.Fuzz(func(t *testing.T, hostport string, defaultPort int) {
+		host, port, err := splitHostPort(hostport, defaultPort)
+		if err != nil {
+			if host != "" || port != 0 {
+				t.Fatalf("splitHostPort(%q,%d) returned %q,%d with error %v", hostport, defaultPort, host, port, err)
+			}
+			return
+		}
+		if host == "" || port < 1 || port > 65535 {
+			t.Fatalf("splitHostPort(%q,%d) = (%q,%d), outside valid range", hostport, defaultPort, host, port)
+		}
+		normalized, err := policy.NormalizeHost(host)
+		if err != nil || normalized != host {
+			t.Fatalf("splitHostPort(%q,%d) host %q is not normalized: %q, %v", hostport, defaultPort, host, normalized, err)
+		}
+	})
+}
+
+func FuzzRemoveHopHeaders(f *testing.F) {
+	f.Add("X-Hop, X-Other", "X-Extra")
+	f.Add("", "")
+	f.Add("close, keep-alive", "Upgrade")
+	f.Fuzz(func(t *testing.T, list, extra string) {
+		h := http.Header{}
+		h.Set("X-Keep", "keep-me")
+		if extra != "" {
+			h.Set(extra, "extra")
+		}
+		for _, name := range hopHeaders {
+			h.Set(name, "hop")
+		}
+		h.Set("Connection", list)
+		for _, token := range strings.Split(list, ",") {
+			if token = strings.TrimSpace(token); token != "" {
+				h.Add(token, "hop")
+			}
+		}
+		removeHopHeaders(h)
+		for _, name := range hopHeaders {
+			if _, ok := h[http.CanonicalHeaderKey(name)]; ok {
+				t.Fatalf("hop header %q remained for Connection %q", name, list)
+			}
+		}
+		for _, token := range strings.Split(list, ",") {
+			if token = strings.TrimSpace(token); token != "" {
+				if _, ok := h[http.CanonicalHeaderKey(token)]; ok {
+					t.Fatalf("Connection-listed header %q remained for Connection %q", token, list)
+				}
+			}
+		}
+	})
 }
