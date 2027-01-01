@@ -156,6 +156,39 @@ func TestCredentialRefMustBeKeychainReference(t *testing.T) {
 	}
 }
 
+func FuzzParse(f *testing.F) {
+	f.Add([]byte(minimal))
+	f.Add([]byte(minimal + "\n"))
+	f.Add([]byte(""))
+	f.Add([]byte("{"))
+	f.Add([]byte("null"))
+	f.Add([]byte("[]"))
+	f.Add([]byte(minimal + "}"))
+	f.Add([]byte(minimal + "null"))
+	f.Add([]byte(strings.Replace(minimal, `"name": "t"`, `"name": "t", "name": "u"`, 1)))
+	f.Add([]byte(strings.Replace(minimal, `"default_action": "deny"`, `"default_action": "maybe"`, 1)))
+	f.Add([]byte(strings.Replace(minimal, `"regex": "sk-[A-Za-z0-9]{20,}"`, `"regex": "sk-["`, 1)))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		p, err := Parse(data)
+		if err != nil {
+			if p != nil {
+				t.Fatalf("Parse returned both error and policy: %v", err)
+			}
+			return
+		}
+		if p == nil {
+			t.Fatal("Parse returned nil policy and nil error")
+		}
+		if err := p.validate(); err != nil {
+			t.Fatalf("Parse accepted an invalid policy: %v", err)
+		}
+		_ = p.Decide("https", "example.test", 443)
+		_ = p.Patterns()
+		_ = p.LogPatterns()
+		_ = p.AuditEnabled()
+	})
+}
+
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "nope.json")); err == nil {
 		t.Fatal("missing file should fail")

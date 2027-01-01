@@ -33,6 +33,14 @@ gofmt -l .        # prints nothing when the code is formatted
 
 `go test -race` needs a C compiler. Without one, run `go test ./...`.
 
+The policy loader has a fuzz target seeded with valid, trailing-token,
+duplicate-key and malformed policies. CI runs the seed corpus as part of
+`go test`; run a longer fuzzing session locally with:
+
+```sh
+go test -fuzz=FuzzParse -fuzztime=10s ./internal/policy
+```
+
 Tests use local servers and generated fake secrets. Do not add tests that call public services or use real keys.
 
 Run the demos as described in [PROTOTYPE.md](../PROTOTYPE.md#demos). Each exits with 0 if the guard behaved as expected and 1 if it did not.

@@ -17,6 +17,7 @@ Notable changes to Agent Egress Guard. There are no releases or version tags yet
 - Starter policy for coding agents: `examples/coding-agent.policy.json`.
 - Tester guide, threat model, security policy and development guide.
 - CI on Linux amd64 and arm64, macOS amd64 and Windows amd64, including both demos.
+- Policy parser fuzz target (`FuzzParse`) with valid and malformed policy seeds, covering trailing tokens, duplicate keys and invalid patterns.
 
 ### Fixed
 
