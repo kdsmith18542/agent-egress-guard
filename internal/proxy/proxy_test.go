@@ -181,6 +181,36 @@ func TestAllowedRequestIsForwardedWithoutProxyCredentials(t *testing.T) {
 	}
 }
 
+func TestStreamedResponseIsNotHeldBack(t *testing.T) {
+	e := setup(t, testPolicy)
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "first\n")
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		_, _ = io.WriteString(w, "last\n")
+	}))
+	defer ts.Close()
+
+	resp, err := e.client.Get(ts.URL + "/stream")
+	if err != nil {
+		t.Fatalf("no response while the upstream was still streaming: %v", err)
+	}
+	defer resp.Body.Close()
+	first := make([]byte, len("first\n"))
+	if _, err := io.ReadFull(resp.Body, first); err != nil || string(first) != "first\n" {
+		t.Fatalf("first chunk not delivered while the stream was open: %q, %v", first, err)
+	}
+	close(release)
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil || string(rest) != "last\n" {
+		t.Fatalf("rest of the stream: %q, %v", rest, err)
+	}
+}
+
 func TestMissingOrWrongTokenIsRejected(t *testing.T) {
 	e := setup(t, testPolicy)
 	for name, u := range map[string]*url.URL{

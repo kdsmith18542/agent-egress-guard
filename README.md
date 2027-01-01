@@ -1,44 +1,61 @@
-# Agent Egress Guard — Workspace
+# Agent Egress Guard
 
 [![CI](https://github.com/kdsmith18542/agent-egress-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/agent-egress-guard/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/kdsmith18542/agent-egress-guard)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/kdsmith18542/agent-egress-guard)](go.mod)
 
-**Working title:** Agent Egress Guard / EgressGuard (placeholder) · **Status:** Watchlist; time-boxed validation required before commitment · **Updated:** 2026-12-15
+Agent Egress Guard runs an AI agent, or any other command, behind a local proxy and checks where it connects. You decide in a policy file which hosts it may reach and how many requests it may make. Everything runs on your machine: no account, no telemetry.
 
-> A local, deterministic egress guard for AI agents. “Little Snitch for agents,” narrowed to the local-first gap that enterprise credential brokers and cloud sandboxes do not serve.
+**Status:** trial prototype, no releases. "Agent Egress Guard" is a working title.
 
-Agent Egress Guard wraps a locally launched agent process, sends its outbound HTTP(S) through a loopback proxy, and enforces deterministic policy: which hosts it may reach, how often, how much it may spend, and what secrets must never leave. It can redact/block sensitive outbound data and, where the agent has a usable API key, keep the credential in the OS keychain and inject it at the proxy instead of exposing it in the agent's environment.
+**This is not a sandbox.** It checks only programs that use the proxy settings it gives them. A program that ignores those settings is not stopped. See the [threat model](docs/THREAT_MODEL.md).
 
-## Why this workspace exists
+## What it does
 
-AI agents hold credentials, call paid APIs and are exposed to prompt injection. A local coding or browser agent can leak secrets, loop on paid endpoints, or make unintended outbound requests. Enterprise vendor offerings and cloud agent sandboxes are real and maturing quickly — Infisical's open-source Agent Vault became a product, Cloudflare Sandboxes are GA, and Anthropic/Vercel/Cloudflare describe credential-brokering designs. This idea was ranked **4th of 7** in the standalone screen and is on a watchlist, not the recommended first build: the category is real but crowded, and only a sharply focused local-first/cross-harness product has a plausible gap.
+- Allows or denies destinations by host, port and scheme
+- Caps requests per minute and per session
+- Stops a plain-HTTP request that repeats in a loop
+- Blocks or redacts secrets in plain-HTTP requests, using patterns you set
+- Writes a local log of each decision, without request contents
 
-## Current state
+For HTTPS it sees only the host and port. It does not decrypt traffic, so it cannot find a secret inside an HTTPS request.
 
-- Idea screen: **rank 4 of 7** (standalone merit; see the [research brief](../../ai-cyber-go-opportunity-brief.md), Section 9).
-- Customer validation: not started.
-- Code: probe prototype and demos only (EG-002, EG-003); see [PROTOTYPE.md](PROTOTYPE.md). Not the MVP.
-- Commitment rule: **do not build the full product** unless the 1-week probe in [ROADMAP.md](ROADMAP.md) produces strong pull.
+## Quick start
 
-## Read in this order
+You need [Go](https://go.dev/dl/) 1.24 or newer and Git.
 
-1. [SPEC.md](SPEC.md) — problem, users, scope, requirements, architecture, MVP, metrics, pricing, risks.
-2. [ROADMAP.md](ROADMAP.md) — the one-week probe, milestones, tickets and kill gates.
-3. [RESEARCH.md](RESEARCH.md) — market evidence and open hypotheses.
-4. [AGENTS.md](AGENTS.md) — instructions and non-negotiables for coding/research agents.
-5. [PROTOTYPE.md](PROTOTYPE.md) — the probe prototype: how to build it, what it enforces and what it does not, and the two demos.
-6. [schemas/egress-policy.schema.json](schemas/egress-policy.schema.json) and [examples/egress-policy.example.json](examples/egress-policy.example.json).
+```sh
+git clone https://github.com/kdsmith18542/agent-egress-guard.git
+cd agent-egress-guard
+go build -o bin/ ./cmd/...
+```
+
+Run the two demos. They use a fake key and a fake API on your own machine.
+
+```sh
+bin/egressguard run --policy demos/demo.policy.json -- bin/fakeagent secret
+bin/egressguard run --policy demos/demo.policy.json -- bin/fakeagent loop
+```
+
+On Windows, use `.\bin\egressguard.exe` and `.\bin\fakeagent.exe`.
+
+To use it with a real tool, follow the [tester guide](docs/TESTER_GUIDE.md).
 
 ## Documentation
 
-- [Development](docs/development.md) — build, tests, CI matrix and platform status
-- [Prototype](PROTOTYPE.md) — probe build, enforcement and demos
-- [Threat model](docs/THREAT_MODEL.md) — what the cooperative proxy does and does not enforce
-- [Security policy](SECURITY.md) — reporting and scope
-- [Changelog](CHANGELOG.md) — probe state and known limitations
+| Document | Contents |
+|---|---|
+| [Tester guide](docs/TESTER_GUIDE.md) | Install, first run, logs, limits and removal |
+| [Prototype reference](PROTOTYPE.md) | Commands, enforcement details and demos |
+| [Threat model](docs/THREAT_MODEL.md) | What is enforced and what is not |
+| [Security policy](SECURITY.md) | Reporting a vulnerability |
+| [Development](docs/development.md) | Code layout, tests and CI |
+| [Changelog](CHANGELOG.md) | Changes |
+| [Policy schema](schemas/egress-policy.schema.json) | Policy file format |
+| [Specification](SPEC.md), [roadmap](ROADMAP.md), [research](RESEARCH.md) | The planned product. Much of it is not built. |
 
-## First action
+The [roadmap](ROADMAP.md#phase-0--one-week-probe) lists what the trial has to show before the full product is built.
 
-Do a one-week probe: 15 developer interviews, a tiny cooperative proxy prototype, and 5 installs. If developers do not use it after two weeks or no one will pay, archive the workspace. The gate is in [ROADMAP.md](ROADMAP.md#phase-0--one-week-probe).
+## License
 
+[Apache-2.0](LICENSE)

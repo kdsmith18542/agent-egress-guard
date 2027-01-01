@@ -1,50 +1,31 @@
 # Changelog
 
-All notable changes to Agent Egress Guard are documented in this file. The
-project is a time-boxed probe with no released version or tags yet; entries
-describe the probe workspace on `main`.
+Notable changes to Agent Egress Guard. There are no releases or version tags yet.
 
-## [Unreleased]
-
-Initial probe state for EG-002/EG-003 (watchlist; see `ROADMAP.md` for the
-probe gate). No binary releases or packaged versions have been published.
+## Unreleased
 
 ### Added
 
-- Loopback-only cooperative HTTP proxy started by
-  `egressguard run --policy <file> --log <file> -- <agent command>`, with
-  destination allow/deny matching on normalized host, optional port list and
-  optional scheme; exact host rules outrank `*.domain` wildcards and unknown
-  hosts follow `default_action`.
-- Deterministic per-minute request cap for allowed destinations, request-body
-  regex `block`/`redact` actions for text/JSON bodies (block wins over redact),
-  and `CONNECT` allow/deny by host/port without TLS interception.
-- Local metadata-only JSONL audit records (no bodies, headers or query strings;
-  `0700` directories and `0600` files) and cleanup of the listener, in-flight
-  requests, hijacked tunnels and child process on success, crash and interrupt.
-- `cmd/egressguard` probe CLI (`run`, `help`), `examples/fakeagent`,
-  `examples/localserver`, `examples/probe-policy.json`, and `scripts/demo.sh`
-  with `fake-secret` and `loop` demos that use generated fake tokens and fail if
-  a token appears in audit or server output.
-- Unit and integration tests under `cmd/` and `internal/` covering policy
-  matching, redaction/blocking, per-minute limits, CONNECT tunnels, audit
-  metadata and cleanup paths.
-- Probe documentation: `docs/PROBE.md` (status, verification, interview guide,
-  gate scorecard) and `docs/THREAT_MODEL.md` (what the probe enforces and does
-  not enforce).
-- Repository hygiene: Apache-2.0 `LICENSE`, `SECURITY.md`, this changelog,
-  `docs/development.md`, `.github/workflows/ci.yml` (Linux amd64/arm64, macOS
-  amd64 and Windows amd64 `gofmt`/`go vet`/`go test -race`/`go build` plus an
-  aggregate `Go checks` job), `.github/dependabot.yml` for SHA-pinned GitHub
-  Actions and `.gitattributes` line-ending rules.
+- `egressguard run`: runs a command behind a proxy on `127.0.0.1` with a random port and a token for each session, and passes its exit code through.
+- Destination rules by host, port and scheme, with `*.` wildcards for subdomains. Deny wins over ask, and ask over allow. Hosts with no rule use `default_action`.
+- Caps on requests per minute and per session, and loop detection for repeated plain-HTTP requests.
+- Secret patterns for plain HTTP that block or redact matches in the URL, header values and body.
+- `CONNECT` tunnels for HTTPS, checked by host and port.
+- Local JSONL log of decisions, without bodies, header values or query strings, and with a retention period.
+- `egressguard policy validate`, `doctor` and `version`.
+- `fakeagent` with the `secret` and `loop` demos.
+- Starter policy for coding agents: `examples/coding-agent.policy.json`.
+- Tester guide, threat model, security policy and development guide.
+- CI on Linux amd64 and arm64, macOS amd64 and Windows amd64, including both demos.
 
-### Known limitations in this release
+### Fixed
 
-- This is a cooperative proxy, not a sandbox or TLS-intercepting MVP; agents
-  can bypass it by ignoring proxy variables or using raw sockets.
-- Not implemented: TLS MITM/per-session CA, OS keychain credential injection,
-  `ask` approvals, full-MVP limits (total/concurrency/retry/loop/spend),
-  IPv6/IDN wildcard and CIDR matching, audit retention, and native Windows
-  runtime verification (Windows cross-compiles; CI now runs native checks).
-- No release workflow or packaging: the workspace has no version/tag and may be
-  archived if the probe gate in `ROADMAP.md` is not met.
+- Streamed plain-HTTP responses, such as those from a local model server, arrive as they are sent instead of all at once at the end.
+
+### Known limitations
+
+- This is a cooperative proxy, not a sandbox. Programs can ignore it.
+- HTTPS contents are not inspected.
+- Approval prompts, credential injection, and the concurrency, retry and spend limits are not implemented.
+- The guard cannot run behind another proxy.
+- WSL2 and macOS on Apple silicon are not tested.

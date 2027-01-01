@@ -241,10 +241,33 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	n, _ := io.Copy(w, resp.Body)
+	// A response without a length may be a stream (for example server-sent
+	// events from a local model server). Flush it as data arrives, so it is not
+	// held back until it ends.
+	var dst io.Writer = w
+	if resp.ContentLength < 0 {
+		fw := flushWriter{w: w, rc: http.NewResponseController(w)}
+		_ = fw.rc.Flush()
+		dst = fw
+	}
+	n, _ := io.Copy(dst, resp.Body)
 	rec.Decision, rec.Reason = "allow", d.Reason
 	rec.Status, rec.BytesIn, rec.BytesOut = resp.StatusCode, n, int64(len(body))
 	s.opts.Log.Write(rec)
+}
+
+// flushWriter sends each write to the client right away.
+type flushWriter struct {
+	w  io.Writer
+	rc *http.ResponseController
+}
+
+func (f flushWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if err == nil {
+		err = f.rc.Flush()
+	}
+	return n, err
 }
 
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {

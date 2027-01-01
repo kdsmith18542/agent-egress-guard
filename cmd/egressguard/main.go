@@ -47,12 +47,16 @@ const doctorText = `What this prototype enforces (cooperative mode):
       malicious local process
     - non-HTTP protocols, QUIC/HTTP3, and anything inside HTTPS tunnels
     - max_concurrent_requests, max_retries_per_request, max_spend_usd,
-      credential injection and approval prompts (parsed but not applied)
+      redaction.headers, audit.body_mode, credential injection and approval
+      prompts (parsed but not applied)
 
   Notes:
     - the proxy listens on 127.0.0.1 only and needs a per-session token
     - the proxy does not chain to another proxy, so it will not work behind
       a corporate proxy yet
+    - Node.js programs use the proxy only if they support it themselves or
+      NODE_USE_ENV_PROXY=1 is set
+    - Ctrl-C ends the session, not just the current operation
     - Go programs skip proxies for localhost and 127.0.0.1 targets by design
 `
 

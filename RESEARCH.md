@@ -35,5 +35,4 @@ Local agents now hold credentials, call paid APIs and act on developer machines.
 - [Cloudflare — Agents have their own computers with Sandboxes GA](https://blog.cloudflare.com/sandbox-ga/) (13 Apr 2026)
 - [OpenAI — The Hugging Face incident and the road ahead](https://openai.com/index/hugging-face-incident-and-the-road-ahead/) (26 Aug 2026)
 - [Cloudflare — The Internet has a second audience](https://blog.cloudflare.com/agentic-web/) (30 Sep 2026) for the broader agent-traffic context
-- Broader context and idea screen: [AI-cyber opportunity brief](../../ai-cyber-go-opportunity-brief.md), Section 9.
 

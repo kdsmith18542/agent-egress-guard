@@ -2,9 +2,8 @@
 
 ## Supported versions
 
-Agent Egress Guard is a one-week research probe, not a supported product. There
-are no releases or supported versions. Security fixes, if any, go to `main`;
-the workspace may be archived if the probe gate in `ROADMAP.md` is not met.
+Agent Egress Guard is a trial prototype with no releases. Security fixes go to
+`main`.
 
 ## Reporting a vulnerability
 
@@ -30,45 +29,29 @@ you like.
 
 ## What counts as a vulnerability
 
-The probe is a cooperative HTTP proxy, not a sandbox. See
-[`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) for the enforced boundary.
+The guard is a cooperative proxy, not a sandbox. The
+[threat model](docs/THREAT_MODEL.md) says what it enforces.
 
-Examples in scope for the probe:
+In scope:
 
-- a request that the loaded probe policy should deny, block, redact or cap is
-  allowed, or a matched fake secret leaks into the audit log, error output,
-  response or a request forwarded to the local test server
-- the audit log records request/response bodies, headers, query strings or
-  secrets, or uses permissions wider than `0700` directories and `0600` files
-- the proxy binds beyond loopback, leaves listeners/temp files/child processes
-  behind on success, crash or interrupt, or the policy loader accepts
-  unsupported full-MVP fields (`ask`, credential injection) instead of failing
-  closed
-- malformed policy JSON causes a panic or bypasses validation, or host/port/
-  scheme matching and wildcard precedence disagree with the documented rules
-- a native-platform issue in `go test -race` or the proxy cleanup paths that
-  breaks the documented Linux/macOS/Windows behaviour
+- a request through the proxy that the policy should deny, block, redact or
+  limit, but that is forwarded
+- a secret that matches a pattern and still reaches the log, an error message
+  or, for plain HTTP, the destination
+- request or response bodies, header values or query strings in the log
+- a log file that the guard creates on Linux or macOS with permissions wider
+  than `0600`, or a folder wider than `0700`
+- a proxy that listens beyond `127.0.0.1`, accepts requests without the session
+  token, forwards the token, or keeps listening after the session ends
+- an invalid policy that is accepted, or a policy or request that crashes the
+  guard
 
-These are known probe limitations and not vulnerabilities by themselves:
+Not in scope, because these are documented limits:
 
-- the wrapped agent can bypass the proxy by unsetting or ignoring proxy
-  environment variables, opening raw sockets or using non-HTTP protocols; this
-  is cooperative enforcement, not a hard boundary
-- allowed HTTPS `CONNECT` tunnels are opaque: there is no TLS interception,
-  per-session CA, or body scanning/redaction inside them
-- body redaction is best-effort regex matching over text/JSON bodies and can be
-  evaded by encoding, compression or binary payloads
-- no OS keychain credential injection, `ask` approvals, total/concurrency/retry/
-  loop/spend limits beyond `max_requests_per_minute`, IPv6/IDN wildcard or CIDR
-  matching, or automatic audit retention/purge
-- no persistent CA/system trust changes, telemetry, network upload or remote
-  audit storage
-- Windows was cross-compiled in the probe notes; native Windows runtime
-  verification is still pending (CI runs the Go checks on Windows once run)
+- bypassing the proxy by ignoring its settings, opening sockets or using
+  protocols other than HTTP
+- anything inside an allowed `CONNECT` tunnel
+- secrets that are encoded, compressed, split or not covered by a pattern
+- policy fields listed in the threat model as having no effect
 
-## Scope
-
-This policy covers the probe prototype in `cmd/` and `internal/` only. The
-research documents, policy schema and full-MVP example under `examples/` are
-not implemented features; `examples/egress-policy.example.json` is expected to
-fail closed in the probe.
+This policy covers the code in `cmd/` and `internal/`.

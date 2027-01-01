@@ -59,7 +59,64 @@ jobs:
 
       - name: Build
         shell: bash
-        run: go build ./...
+        run: go build -o bin/ ./cmd/...
+
+      - name: Validate the shipped policies
+        shell: bash
+        run: |
+          set -euo pipefail
+          for policy in demos/*.json examples/*.json; do
+            bin/egressguard policy validate "$policy"
+          done
+
+      - name: Fake-key demo
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin/egressguard run --policy demos/demo.policy.json --log tmp/secret.jsonl -- bin/fakeagent secret
+          test "$(grep -c '"decision":"allow"' tmp/secret.jsonl)" -eq 1
+          test "$(grep -c '"decision":"deny"' tmp/secret.jsonl)" -eq 1
+          test "$(grep -c '"decision":"secret"' tmp/secret.jsonl)" -eq 2
+          if grep -q 'sk-fakedemo' tmp/secret.jsonl; then
+            echo "::error::The fake key is in the log"
+            exit 1
+          fi
+
+      - name: Loop demo
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin/egressguard run --policy demos/demo.policy.json --log tmp/loop.jsonl -- bin/fakeagent loop
+          test "$(grep -c '"decision":"allow"' tmp/loop.jsonl)" -eq 4
+          test "$(grep -c '"decision":"limit"' tmp/loop.jsonl)" -eq 8
+
+      # blocked.invalid is a reserved name, so nothing outside the runner is contacted.
+      - name: Block a real command-line tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          code=0
+          bin/egressguard run --policy examples/coding-agent.policy.json --log tmp/curl.jsonl -- curl -sS https://blocked.invalid || code=$?
+          test "$code" -ne 0
+          grep '"host":"blocked.invalid"' tmp/curl.jsonl | grep -q '"decision":"deny"'
+
+      - name: Tester guide commands in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          .\bin\egressguard.exe doctor
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\bin\egressguard.exe run --policy demos\demo.policy.json -- .\bin\fakeagent.exe secret
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\bin\egressguard.exe run --policy demos\demo.policy.json -- .\bin\fakeagent.exe loop
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\bin\egressguard.exe run --policy examples\coding-agent.policy.json -- curl.exe -sS https://blocked.invalid
+          if ($LASTEXITCODE -eq 0) { exit 1 }
+          $logs = Get-ChildItem "$env:LOCALAPPDATA\agent-egress-guard\sessions"
+          if ($logs.Count -ne 3) { exit 1 }
+          Get-Content ($logs | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          Remove-Item -Recurse "$env:LOCALAPPDATA\agent-egress-guard"
+          exit 0
 
   go-checks:
     name: Go checks

@@ -23,6 +23,32 @@ func TestRepoPoliciesLoad(t *testing.T) {
 	}
 }
 
+func TestStarterPolicyIsNarrow(t *testing.T) {
+	p, err := Load(filepath.Join("..", "..", "examples", "coding-agent.policy.json"))
+	if err != nil {
+		t.Fatalf("starter policy should load: %v", err)
+	}
+	tests := []struct {
+		scheme, host string
+		port         int
+		want         bool
+	}{
+		{"https", "api.anthropic.com", 443, true},
+		{"https", "github.com", 443, true},
+		{"http", "github.com", 80, false},
+		{"https", "github.com", 22, false},
+		{"https", "example.com", 443, false},
+		{"http", "169.254.169.254", 80, false},
+		{"http", "127.0.0.1", 8080, false},
+		{"http", "localhost", 8080, false},
+	}
+	for _, tt := range tests {
+		if got := p.Decide(tt.scheme, tt.host, tt.port).Allowed; got != tt.want {
+			t.Errorf("%s %s:%d allowed = %v, want %v", tt.scheme, tt.host, tt.port, got, tt.want)
+		}
+	}
+}
+
 func TestDecide(t *testing.T) {
 	p := examplePolicy(t)
 	tests := []struct {

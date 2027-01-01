@@ -36,10 +36,10 @@
 ## Definition of done
 
 - Ticket acceptance criteria met; docs and policy schema updated.
-- Security/threat-model note updated for changes touching TLS, CA handling, keychain, logs or proxy behavior.
+- [Threat model](docs/THREAT_MODEL.md) updated for changes touching TLS, CA handling, keychain, logs or proxy behavior.
 - No claim stronger than the implementation supports.
 
-## Commands (once a Go module exists)
+## Commands
 
 ```text
 go test -race ./...
@@ -47,6 +47,4 @@ go vet ./...
 gofmt -l .
 go run ./cmd/egressguard run --help
 ```
-
-Before the module exists, these commands are expected to fail; do not fake them.
 
