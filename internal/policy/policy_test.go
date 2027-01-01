@@ -298,6 +298,54 @@ func FuzzParse(f *testing.F) {
 	})
 }
 
+func FuzzDecide(f *testing.F) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "egress-policy.example.json"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	p, err := Parse(data)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add("https", "api.openai.com", 443)
+	f.Add("https", "API.OpenAI.COM.", 443)
+	f.Add("https", "a.example.com", 443)
+	f.Add("http", "169.254.169.254", 80)
+	f.Add("http", "169.254.169.254", 443)
+	f.Add("https", "", 443)
+	f.Add("http", "127.1", 0)
+	f.Add("ftp", "example.com", -1)
+	f.Add("https", "[::1]", 70000)
+	f.Fuzz(func(t *testing.T, scheme, host string, port int) {
+		d := p.Decide(scheme, host, port)
+		_, hostErr := NormalizeHost(host)
+		invalid := hostErr != nil || port < 1 || port > 65535
+		if invalid {
+			if d.Allowed || d.Rule != "invalid-host" {
+				t.Fatalf("Decide(%q,%q,%d) = %+v, want deny invalid-host", scheme, host, port, d)
+			}
+			if d.Reason == "" {
+				t.Fatalf("Decide(%q,%q,%d) invalid-host denial missing reason", scheme, host, port)
+			}
+			return
+		}
+		if d.Rule == "invalid-host" {
+			t.Fatalf("Decide(%q,%q,%d) rejected a valid host/port: %+v", scheme, host, port, d)
+		}
+		switch d.Action {
+		case ActionAllow, ActionDeny, ActionAsk:
+		default:
+			t.Fatalf("Decide(%q,%q,%d) returned unknown action %q", scheme, host, port, d.Action)
+		}
+		if d.Allowed != (d.Action == ActionAllow) {
+			t.Fatalf("Decide(%q,%q,%d) allowed=%v action=%q disagree", scheme, host, port, d.Allowed, d.Action)
+		}
+		if !d.Allowed && d.Reason == "" {
+			t.Fatalf("Decide(%q,%q,%d) denied without a reason: %+v", scheme, host, port, d)
+		}
+	})
+}
+
 func FuzzNormalizeHost(f *testing.F) {
 	for _, host := range []string{
 		"example.com", "Example.COM.", "  API.Example.COM.  ", "[::1]", "127.0.0.1",
