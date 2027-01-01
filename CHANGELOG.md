@@ -24,6 +24,7 @@ Notable changes to Agent Egress Guard. There are no releases or version tags yet
 - Policy loading rejects trailing closing brackets (`}` or `]`) after the JSON object instead of accepting the file.
 - `egressguard run --help` exits with status 0 after printing the run flags.
 - Plain-HTTP request trailers are no longer forwarded; previously they bypassed header/body scanning when `body_scan` was off.
+- Secret patterns now check plain-HTTP header names as well as values; a matching header name is blocked because it cannot be redacted.
 - Added regression tests for audit log JSONL appends and file permissions, policy trailing data, and proxy/child cleanup after session cancellation.
 
 ### Known limitations

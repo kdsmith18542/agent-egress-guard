@@ -53,6 +53,11 @@ func TestBlock(t *testing.T) {
 			r.Header.Set("X-Note", key)
 			return r
 		},
+		"header name": func() *http.Request {
+			r := newReq(t, "GET", "http://a.test/", "")
+			r.Header[key] = []string{"value"}
+			return r
+		},
 		"userinfo": func() *http.Request { return newReq(t, "GET", "http://u:"+key+"@a.test/", "") },
 	}
 	for name, mk := range cases {
@@ -88,6 +93,16 @@ func TestRedact(t *testing.T) {
 	}
 	if r.ContentLength != int64(len(b)) {
 		t.Fatalf("content length %d does not match body %d", r.ContentLength, len(b))
+	}
+}
+
+func TestMatchingHeaderNameCannotBeRedactedAndIsBlocked(t *testing.T) {
+	key := fakeKey(t)
+	r := newReq(t, "GET", "http://a.test/", "")
+	r.Header[key] = []string{"value"}
+	res, err := Request(r, pats("redact"), true)
+	if err != nil || res.Blocked != "key" || len(res.Redacted) != 0 {
+		t.Fatalf("want block for unredactable header name, got %+v, %v", res, err)
 	}
 }
 

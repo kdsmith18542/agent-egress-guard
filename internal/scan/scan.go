@@ -114,7 +114,10 @@ func matchRequest(r *http.Request, body []byte, p policy.CompiledPattern) bool {
 	if q, err := url.QueryUnescape(u.RawQuery); err == nil && p.Re.MatchString(q) {
 		return true
 	}
-	for _, vs := range r.Header {
+	for k, vs := range r.Header {
+		if p.Re.MatchString(k) {
+			return true
+		}
 		for _, v := range vs {
 			if p.Re.MatchString(v) {
 				return true

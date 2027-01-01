@@ -61,7 +61,7 @@ For traffic that reaches the proxy:
 ### Secret patterns
 
 - Matching is best-effort. Secrets that are compressed, encoded, split, or not covered by a pattern pass through.
-- Header names are not checked. Request trailers are not forwarded.
+- Header names and values are checked. A matching header name is blocked rather than redacted. Request trailers are not forwarded.
 - Responses are not scanned.
 
 ### Policy fields with no effect
