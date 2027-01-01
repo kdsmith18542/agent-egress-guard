@@ -33,15 +33,17 @@ gofmt -l .        # prints nothing when the code is formatted
 
 `go test -race` needs a C compiler. Without one, run `go test ./...`.
 
-The policy loader, destination matcher and host normalization have fuzz
-targets (`FuzzParse`, `FuzzDecide` and `FuzzNormalizeHost`) seeded with valid,
-trailing-token, duplicate-key, malformed-host, IPv6 and matching cases. CI runs
-the seed corpus as part of `go test`; run longer fuzzing sessions locally with:
+The policy loader, destination matcher, host normalization and request scanner
+have fuzz targets (`FuzzParse`, `FuzzDecide`, `FuzzNormalizeHost` and
+`FuzzRequest`) seeded with valid, trailing-token, duplicate-key, malformed-host,
+IPv6, matching and secret-placement cases. CI runs the seed corpus as part of
+`go test`; run longer fuzzing sessions locally with:
 
 ```sh
 go test -fuzz=FuzzParse -fuzztime=10s ./internal/policy
 go test -fuzz=FuzzDecide -fuzztime=10s ./internal/policy
 go test -fuzz=FuzzNormalizeHost -fuzztime=10s ./internal/policy
+go test -fuzz=FuzzRequest -fuzztime=10s ./internal/scan
 ```
 
 Tests use local servers and generated fake secrets. Do not add tests that call public services or use real keys.

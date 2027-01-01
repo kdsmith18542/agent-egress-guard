@@ -17,7 +17,7 @@ Notable changes to Agent Egress Guard. There are no releases or version tags yet
 - Starter policy for coding agents: `examples/coding-agent.policy.json`.
 - Tester guide, threat model, security policy and development guide.
 - CI on Linux amd64 and arm64, macOS amd64 and Windows amd64, including both demos.
-- Policy parser, destination matcher and host normalization fuzz targets (`FuzzParse`, `FuzzDecide`, `FuzzNormalizeHost`) with valid and malformed seeds, plus focused tests for host normalization, wildcards, ports/schemes and IPv6 matching edges.
+- Policy parser, destination matcher, host normalization and request scanner fuzz targets (`FuzzParse`, `FuzzDecide`, `FuzzNormalizeHost`, `FuzzRequest`) with valid, malformed and generated-fake-secret seeds, plus focused tests for host normalization, wildcards, ports/schemes and IPv6 matching edges.
 
 ### Fixed
 
