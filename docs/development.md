@@ -34,11 +34,12 @@ gofmt -l .        # prints nothing when the code is formatted
 `go test -race` needs a C compiler. Without one, run `go test ./...`.
 
 The policy loader, destination matcher, host normalization, request scanner,
-rate limiter and child environment have fuzz targets (`FuzzParse`, `FuzzDecide`,
-`FuzzNormalizeHost`, `FuzzRequest`, `FuzzLimiter` and `FuzzChildEnv`) seeded
-with valid, trailing-token, duplicate-key, malformed-host, IPv6, matching,
-secret-placement, limit and environment-case cases. CI runs the seed corpus as
-part of `go test`; run longer fuzzing sessions locally with:
+rate limiter, child environment and proxy request handling have fuzz targets
+(`FuzzParse`, `FuzzDecide`, `FuzzNormalizeHost`, `FuzzRequest`, `FuzzLimiter`,
+`FuzzChildEnv`, `FuzzSplitHostPort` and `FuzzRemoveHopHeaders`) seeded with
+valid, trailing-token, duplicate-key, malformed-host, IPv6, matching,
+secret-placement, limit, environment-case and header/host cases. CI runs the
+seed corpus as part of `go test`; run longer fuzzing sessions locally with:
 
 ```sh
 go test -fuzz=FuzzParse -fuzztime=10s ./internal/policy
@@ -47,6 +48,8 @@ go test -fuzz=FuzzNormalizeHost -fuzztime=10s ./internal/policy
 go test -fuzz=FuzzRequest -fuzztime=10s ./internal/scan
 go test -fuzz=FuzzLimiter -fuzztime=10s ./internal/limits
 go test -fuzz=FuzzChildEnv -fuzztime=10s ./internal/launcher
+go test -fuzz=FuzzSplitHostPort -fuzztime=10s ./internal/proxy
+go test -fuzz=FuzzRemoveHopHeaders -fuzztime=10s ./internal/proxy
 ```
 
 Tests use local servers and generated fake secrets. Do not add tests that call public services or use real keys.
