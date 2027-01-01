@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,8 +136,85 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(5)
 		}
 		os.Exit(0)
+	case "connect":
+		tlsURL := os.Getenv("EG_TEST_TLS_URL")
+		if tlsURL == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TLS_URL")
+			os.Exit(2)
+		}
+		client, err := helperProxyTLSClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get(tlsURL + "/ok")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(body) != "tls-upstream-ok" {
+			fmt.Fprintf(os.Stderr, "allowed tunnel got %d %q\n", resp.StatusCode, body)
+			os.Exit(4)
+		}
+		if _, err := client.Get("https://blocked.invalid/"); err == nil || !strings.Contains(err.Error(), "Forbidden") {
+			fmt.Fprintf(os.Stderr, "denied tunnel error = %v, want Forbidden\n", err)
+			os.Exit(5)
+		}
+		os.Exit(0)
+	case "stream":
+		target := os.Getenv("EG_TEST_TARGET")
+		marker := os.Getenv("EG_TEST_STREAM_MARKER")
+		if target == "" || marker == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET or EG_TEST_STREAM_MARKER")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get(target + "/stream")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		first := make([]byte, len("first\n"))
+		if _, err := io.ReadFull(resp.Body, first); err != nil || string(first) != "first\n" {
+			fmt.Fprintf(os.Stderr, "first chunk = %q, err %v\n", first, err)
+			os.Exit(4)
+		}
+		if err := os.WriteFile(marker, []byte("got-first"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(5)
+		}
+		rest, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || string(rest) != "last\n" {
+			fmt.Fprintf(os.Stderr, "rest of stream = %q, err %v\n", rest, err)
+			os.Exit(6)
+		}
+		os.Exit(0)
 	}
 	os.Exit(3)
+}
+
+func helperProxyTLSClient() (*http.Client, error) {
+	proxyURL := os.Getenv("HTTP_PROXY")
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("bad HTTP_PROXY %q", proxyURL)
+	}
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			Proxy:             http.ProxyURL(u),
+			DisableKeepAlives: true,
+			// Test helper only: the local httptest TLS server uses a self-signed certificate.
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}, nil
 }
 
 func helperProxyClient() (*http.Client, error) {
@@ -170,6 +251,31 @@ const e2ePolicy = `{
       {"name": "fake-key", "regex": "sk-fake-[0-9a-f]{32}", "action": "block"}
     ],
     "headers": ["Authorization"],
+    "body_scan": true
+  },
+  "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eConnectPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-connect-test",
+  "name": "e2e connect test",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "local-tls", "host": "127.0.0.1", "ports": [%d], "scheme": "https", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [],
+    "headers": [],
     "body_scan": true
   },
   "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
@@ -503,6 +609,155 @@ func TestRunEndToEndRedactAction(t *testing.T) {
 	}
 	if strings.Count(text, "\n") != 2 {
 		t.Fatalf("audit log has %d lines, want 2: %s", strings.Count(text, "\n"), text)
+	}
+}
+
+func readAuditRecords(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("invalid audit JSON line %q: %v", line, err)
+		}
+		records = append(records, rec)
+	}
+	return records
+}
+
+func TestRunEndToEndConnectAuditAndCleanup(t *testing.T) {
+	tlsUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "tls-upstream-ok")
+	}))
+	defer tlsUpstream.Close()
+	u, err := url.Parse(tlsUpstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	policyPath := writePolicyFile(t, dir, fmt.Sprintf(e2eConnectPolicy, port))
+	logPath := filepath.Join(dir, "connect.jsonl")
+	t.Setenv("EG_TEST_HELPER", "connect")
+	t.Setenv("EG_TEST_TLS_URL", tlsUpstream.URL)
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+
+	records := readAuditRecords(t, logPath)
+	if len(records) != 2 {
+		t.Fatalf("got %d audit records, want 2: %v", len(records), records)
+	}
+	var allowed, denied bool
+	for _, rec := range records {
+		if rec["kind"] != "connect" || rec["uninspected"] != true {
+			t.Fatalf("unexpected connect audit record: %v", rec)
+		}
+		switch rec["host"] {
+		case "127.0.0.1":
+			allowed = true
+			if rec["decision"] != "allow" || rec["rule"] != "local-tls" ||
+				rec["status"] != float64(200) || rec["port"] != float64(port) {
+				t.Fatalf("unexpected allowed connect record: %v", rec)
+			}
+		case "blocked.invalid":
+			denied = true
+			if rec["decision"] != "deny" || rec["rule"] != "default" ||
+				rec["status"] != float64(403) || rec["port"] != float64(443) {
+				t.Fatalf("unexpected denied connect record: %v", rec)
+			}
+		default:
+			t.Fatalf("unexpected host in audit record: %v", rec)
+		}
+	}
+	if !allowed || !denied {
+		t.Fatalf("missing connect audit records: allowed=%v denied=%v records=%v", allowed, denied, records)
+	}
+
+	stderrText := errb.String()
+	idx := strings.Index(stderrText, "proxy on ")
+	if idx < 0 {
+		t.Fatalf("proxy address missing from stderr: %q", stderrText)
+	}
+	addr := stderrText[idx+len("proxy on "):]
+	if end := strings.IndexAny(addr, " \t\r\n"); end >= 0 {
+		addr = addr[:end]
+	}
+	if conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond); err == nil {
+		conn.Close()
+		t.Fatalf("proxy still listening at %s after run", addr)
+	}
+}
+
+func TestRunEndToEndStreamingPlainHTTP(t *testing.T) {
+	var releaseOnce sync.Once
+	release := make(chan struct{})
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "first\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-release
+		_, _ = io.WriteString(w, "last\n")
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	policyPath := writeE2EPolicy(t, dir)
+	logPath := filepath.Join(dir, "stream.jsonl")
+	marker := filepath.Join(dir, "first-chunk")
+	t.Setenv("EG_TEST_HELPER", "stream")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	t.Setenv("EG_TEST_STREAM_MARKER", marker)
+
+	var out, errb bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	markerSeen := false
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(marker); err == nil {
+			markerSeen = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	unblock()
+
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not finish after releasing the stream")
+	}
+	if !markerSeen {
+		t.Fatalf("child did not receive the first chunk while the stream was open; exit=%d stderr=%s", code, errb.String())
+	}
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 || records[0]["decision"] != "allow" || records[0]["path"] != "/stream" {
+		t.Fatalf("unexpected streaming audit records: %v", records)
 	}
 }
 
