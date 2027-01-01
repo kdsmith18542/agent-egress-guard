@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -249,6 +251,142 @@ func TestMissingCommand(t *testing.T) {
 	if err == nil || code != 127 {
 		t.Fatalf("want 127 and an error, got %d %v", code, err)
 	}
+}
+
+var childEnvProxyNames = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+	"http_proxy", "https_proxy", "all_proxy",
+}
+
+func checkChildEnv(t *testing.T, out []string, proxyURL, session, token string) {
+	t.Helper()
+	seen := map[string]int{}
+	tokenEntries := 0
+	for _, entry := range out {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			t.Fatalf("malformed env entry %q", entry)
+		}
+		seen[name]++
+		isProxy := false
+		for _, want := range childEnvProxyNames {
+			if name == want {
+				isProxy = true
+				if value != proxyURL {
+					t.Fatalf("%s = %q, want %q", name, value, proxyURL)
+				}
+				break
+			}
+		}
+		if isProxy {
+			if !strings.Contains(value, token) {
+				t.Fatalf("%s missing expected proxy token", name)
+			}
+		} else if name == "EGRESSGUARD_SESSION" {
+			if value != session {
+				t.Fatalf("EGRESSGUARD_SESSION = %q, want %q", value, session)
+			}
+			if strings.Contains(value, token) {
+				t.Fatal("EGRESSGUARD_SESSION leaked the proxy token")
+			}
+		} else {
+			switch strings.ToUpper(name) {
+			case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "EGRESSGUARD_SESSION":
+				t.Fatalf("inherited or mis-cased env entry survived: %q", entry)
+			}
+			if strings.Contains(name, token) || strings.Contains(value, token) {
+				t.Fatalf("proxy token leaked into unrelated env entry %q", entry)
+			}
+		}
+		if strings.Contains(value, token) {
+			tokenEntries++
+		}
+	}
+	for _, name := range childEnvProxyNames {
+		if seen[name] != 1 {
+			t.Fatalf("%s appears %d times, want 1", name, seen[name])
+		}
+	}
+	if seen["EGRESSGUARD_SESSION"] != 1 {
+		t.Fatalf("EGRESSGUARD_SESSION appears %d times, want 1", seen["EGRESSGUARD_SESSION"])
+	}
+	if tokenEntries != len(childEnvProxyNames) {
+		t.Fatalf("proxy token appeared in %d env entries, want %d", tokenEntries, len(childEnvProxyNames))
+	}
+}
+
+func TestChildEnvStripsInheritedSettings(t *testing.T) {
+	token := "fake-token-not-a-secret"
+	proxyURL := "http://egressguard:" + token + "@127.0.0.1:43210"
+	session := "new-session-id"
+	env := []string{
+		"PATH=/usr/bin",
+		"KEEP=value=with=equals",
+		"lowercase=keep",
+		"http_proxy=http://stale.invalid:1",
+		"HTTP_PROXY=http://stale.invalid:2",
+		"HtTp_PrOxY=http://stale.invalid:3",
+		"https_proxy=http://stale.invalid:4",
+		"HTTPS_PROXY=http://stale.invalid:5",
+		"Https_Proxy=http://stale.invalid:6",
+		"all_proxy=http://stale.invalid:7",
+		"ALL_PROXY=http://stale.invalid:8",
+		"All_Proxy=http://stale.invalid:9",
+		"no_proxy=localhost",
+		"NO_PROXY=*",
+		"No_Proxy=127.0.0.1",
+		"EGRESSGUARD_SESSION=old-" + token,
+		"egressguard_session=old-lower",
+	}
+	out := ChildEnv(env, proxyURL, session)
+	checkChildEnv(t, out, proxyURL, session, token)
+	for _, want := range []string{"PATH=/usr/bin", "KEEP=value=with=equals", "lowercase=keep"} {
+		found := false
+		for _, entry := range out {
+			if entry == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("unrelated env entry %q was not preserved", want)
+		}
+	}
+	if len(out) != 10 {
+		t.Fatalf("got %d env entries, want 10: %v", len(out), out)
+	}
+}
+
+func mixEnvCase(name string, bits uint8) string {
+	b := []byte(strings.ToLower(name))
+	for i := range b {
+		if b[i] >= 'a' && b[i] <= 'z' && (bits>>uint(i%8))&1 == 1 {
+			b[i] = b[i] - 'a' + 'A'
+		}
+	}
+	return string(b)
+}
+
+func FuzzChildEnv(f *testing.F) {
+	f.Add([]byte("seed"), uint8(0))
+	f.Add([]byte{}, uint8(255))
+	f.Fuzz(func(t *testing.T, data []byte, variant uint8) {
+		sum := sha256.Sum256(data)
+		token := hex.EncodeToString(sum[:8])
+		sessSum := sha256.Sum256(append([]byte("session:"), data...))
+		session := hex.EncodeToString(sessSum[:8])
+		proxyURL := "http://egressguard:" + token + "@127.0.0.1:3128"
+
+		bits := variant
+		if len(data) > 0 {
+			bits ^= data[0]
+		}
+		env := []string{"PATH=/usr/bin", "KEEP=value=with=equals", "lowercase=keep"}
+		for i, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "EGRESSGUARD_SESSION"} {
+			env = append(env, mixEnvCase(name, bits+uint8(i))+"=stale-"+token+"-inherited")
+		}
+		checkChildEnv(t, ChildEnv(env, proxyURL, session), proxyURL, session, token)
+	})
 }
 
 func TestPruneOld(t *testing.T) {
