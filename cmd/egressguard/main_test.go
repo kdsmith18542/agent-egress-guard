@@ -198,6 +198,35 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(5)
 		}
 		os.Exit(0)
+	case "query-secret":
+		secret := os.Getenv("EG_TEST_SECRET")
+		target := os.Getenv("EG_TEST_TARGET")
+		if secret == "" || target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_SECRET or EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get(target + "/v1/search?q=" + url.QueryEscape(secret))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		reason := resp.Header.Get("X-Egressguard-Reason")
+		if resp.StatusCode != http.StatusForbidden || reason == "" {
+			fmt.Fprintf(os.Stderr, "query secret response: %d %q\n", resp.StatusCode, reason)
+			os.Exit(4)
+		}
+		if strings.Contains(reason, secret) || strings.Contains(string(body), secret) {
+			fmt.Fprintln(os.Stderr, "secret leaked into response or reason")
+			os.Exit(5)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -923,6 +952,58 @@ func TestRunEndToEndHeaderSecretBlocked(t *testing.T) {
 		rec["host"] != "127.0.0.1" || rec["path"] != "/v1/header-check" ||
 		rec["status"] != float64(403) {
 		t.Fatalf("unexpected header-secret audit record: %v", rec)
+	}
+}
+
+func TestRunEndToEndQuerySecretBlocked(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-fake-" + hex.EncodeToString(raw)
+
+	dir := t.TempDir()
+	policyPath := writeE2EPolicy(t, dir)
+	logPath := filepath.Join(dir, "query-secret.jsonl")
+	t.Setenv("EG_TEST_HELPER", "query-secret")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	t.Setenv("EG_TEST_SECRET", secret)
+
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("upstream received %d requests, want 0", hits.Load())
+	}
+	if strings.Contains(errb.String(), secret) {
+		t.Fatalf("fake secret leaked to stderr: %s", errb.String())
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logText := string(data)
+	if strings.Contains(logText, secret) {
+		t.Fatalf("fake secret leaked into audit log: %s", logText)
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	if rec["decision"] != "secret" || rec["rule"] != "pattern:fake-key" ||
+		rec["host"] != "127.0.0.1" || rec["path"] != "/v1/search" ||
+		rec["status"] != float64(403) {
+		t.Fatalf("unexpected query-secret audit record: %v", rec)
 	}
 }
 
