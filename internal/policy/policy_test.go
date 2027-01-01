@@ -112,21 +112,130 @@ func TestIPv6(t *testing.T) {
 	}
 }
 
+func TestNormalizeHostEdges(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"plain", "Example.COM", "example.com", false},
+		{"spaces and trailing dot", "  API.Example.COM.  ", "api.example.com", false},
+		{"single label", "localhost", "localhost", false},
+		{"underscore label", "_dmarc.example.com", "_dmarc.example.com", false},
+		{"punycode", "XN--Bcher-KVA.example", "xn--bcher-kva.example", false},
+		{"ipv4", "127.0.0.1", "127.0.0.1", false},
+		{"ipv6 brackets and case", "[2001:DB8::1]", "2001:db8::1", false},
+		{"ipv6 expanded", "0:0:0:0:0:0:0:1", "::1", false},
+		{"ipv4-mapped ipv6", "::ffff:127.0.0.1", "127.0.0.1", false},
+		{"empty", "", "", true},
+		{"dot only", ".", "", true},
+		{"empty label", "example..com", "", true},
+		{"two trailing dots", "example.com..", "", true},
+		{"label too long", strings.Repeat("a", 64) + ".com", "", true},
+		{"host too long", strings.Repeat("a.", 127) + "com", "", true},
+		{"leading hyphen", "-bad.example.com", "", true},
+		{"trailing hyphen", "bad-.example.com", "", true},
+		{"numeric short form", "127.1", "", true},
+		{"numeric leading zero", "0177.0.0.1", "", true},
+		{"hex host", "0x7f.0.0.1", "", true},
+		{"non-ascii", "bücher.example", "", true},
+		{"zoned ipv6", "[fe80::1%25eth0]", "", true},
+		{"slash", "example.com/path", "", true},
+		{"space inside", "example com", "", true},
+		{"port included", "example.com:443", "", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NormalizeHost(tc.in)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("NormalizeHost(%q) error = %v, wantErr %v", tc.in, err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Fatalf("NormalizeHost(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDestinationMatchingEdges(t *testing.T) {
+	p := withRules(t, `
+    {"id": "wild-https", "host": "*.example.com", "ports": [443], "scheme": "https", "action": "allow"},
+    {"id": "wild-any", "host": "*.any.test", "action": "allow"},
+    {"id": "wild-mixed", "host": "*.Mixed.Test.", "action": "allow"},
+    {"id": "ask-sub", "host": "ask.any.test", "action": "ask"},
+    {"id": "deny-sub", "host": "deny.any.test", "action": "deny"},
+    {"id": "port-deny", "host": "port.test", "ports": [443], "action": "deny"},
+    {"id": "port-allow", "host": "port.test", "ports": [80], "action": "allow"},
+    {"id": "local-v6", "host": "::1", "ports": [8080], "scheme": "http", "action": "allow"}`)
+	tests := []struct {
+		name    string
+		scheme  string
+		host    string
+		port    int
+		allowed bool
+		rule    string
+	}{
+		{"wildcard scheme/port with case and dot", "https", "API.Example.COM.", 443, true, "wild-https"},
+		{"wildcard nested subdomain", "https", "a.b.example.com", 443, true, "wild-https"},
+		{"wildcard wrong scheme", "http", "api.example.com", 443, false, "default"},
+		{"wildcard wrong port", "https", "api.example.com", 8443, false, "default"},
+		{"wildcard does not match apex", "https", "example.com", 443, false, "default"},
+		{"wildcard lookalike suffix", "https", "badexample.com", 443, false, "default"},
+		{"wildcard any scheme", "http", "sub.any.test", 80, true, "wild-any"},
+		{"policy pattern case and trailing dot", "https", "x.mixed.test", 443, true, "wild-mixed"},
+		{"ask wins over allow", "https", "ask.any.test", 443, false, "ask-sub"},
+		{"deny wins over allow", "https", "deny.any.test", 443, false, "deny-sub"},
+		{"port-specific deny", "https", "port.test", 443, false, "port-deny"},
+		{"port-specific allow", "http", "port.test", 80, true, "port-allow"},
+		{"other port uses default", "http", "port.test", 8080, false, "default"},
+		{"ipv6 brackets match port and scheme", "http", "[::1]", 8080, true, "local-v6"},
+		{"ipv6 expanded matches", "http", "0:0:0:0:0:0:0:1", 8080, true, "local-v6"},
+		{"ipv6 wrong port", "http", "::1", 80, false, "default"},
+		{"ipv6 wrong scheme", "https", "::1", 8080, false, "default"},
+		{"port too high", "http", "::1", 70000, false, "invalid-host"},
+		{"negative port", "http", "::1", -1, false, "invalid-host"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := p.Decide(tc.scheme, tc.host, tc.port)
+			if d.Allowed != tc.allowed || d.Rule != tc.rule {
+				t.Fatalf("Decide(%q,%q,%d) = %+v, want allowed=%v rule=%q", tc.scheme, tc.host, tc.port, d, tc.allowed, tc.rule)
+			}
+			if !d.Allowed && d.Reason == "" {
+				t.Fatal("a block must carry a reason")
+			}
+		})
+	}
+}
+
+func TestDefaultAllowStillRejectsInvalidHost(t *testing.T) {
+	p := mustParse(t, strings.Replace(minimal, `"default_action": "deny"`, `"default_action": "allow"`, 1))
+	if d := p.Decide("https", "unknown.test", 443); !d.Allowed || d.Rule != "default" {
+		t.Fatalf("unknown host should use allow default: %+v", d)
+	}
+	if d := p.Decide("https", "bad host", 443); d.Allowed || d.Rule != "invalid-host" {
+		t.Fatalf("invalid host must still be denied: %+v", d)
+	}
+}
+
 func TestInvalidPoliciesFailClosed(t *testing.T) {
 	tests := map[string]string{
-		"unknown field":       strings.Replace(minimal, `"name": "t"`, `"name": "t", "surprise": 1`, 1),
-		"bad schema version":  strings.Replace(minimal, `"0.1.0"`, `"9.9.9"`, 1),
-		"bad default action":  strings.Replace(minimal, `"default_action": "deny"`, `"default_action": "maybe"`, 1),
-		"bad regex":           strings.Replace(minimal, `"regex": "sk-[A-Za-z0-9]{20,}"`, `"regex": "sk-["`, 1),
-		"regex matches empty": strings.Replace(minimal, `"regex": "sk-[A-Za-z0-9]{20,}"`, `"regex": ".*"`, 1),
-		"bad wildcard":        strings.Replace(minimal, `"host": "allowed.test"`, `"host": "allowed*.test"`, 1),
-		"wildcard on TLD":     strings.Replace(minimal, `"host": "allowed.test"`, `"host": "*.test"`, 1),
-		"missing limits":      strings.Replace(minimal, `"limits":`, `"limitz":`, 1),
-		"trailing data":       minimal + "{}",
-		"trailing object":     minimal + "null",
-		"trailing brace":      minimal + "}",
-		"trailing bracket":    minimal + "]",
-		"duplicate key":       strings.Replace(minimal, `"name": "t"`, `"name": "t", "name": "u"`, 1),
+		"unknown field":         strings.Replace(minimal, `"name": "t"`, `"name": "t", "surprise": 1`, 1),
+		"bad schema version":    strings.Replace(minimal, `"0.1.0"`, `"9.9.9"`, 1),
+		"bad default action":    strings.Replace(minimal, `"default_action": "deny"`, `"default_action": "maybe"`, 1),
+		"bad regex":             strings.Replace(minimal, `"regex": "sk-[A-Za-z0-9]{20,}"`, `"regex": "sk-["`, 1),
+		"regex matches empty":   strings.Replace(minimal, `"regex": "sk-[A-Za-z0-9]{20,}"`, `"regex": ".*"`, 1),
+		"bad wildcard":          strings.Replace(minimal, `"host": "allowed.test"`, `"host": "allowed*.test"`, 1),
+		"wildcard on TLD":       strings.Replace(minimal, `"host": "allowed.test"`, `"host": "*.test"`, 1),
+		"wildcard on IP":        strings.Replace(minimal, `"host": "allowed.test"`, `"host": "*.127.0.0.1"`, 1),
+		"wildcard single label": strings.Replace(minimal, `"host": "allowed.test"`, `"host": "*.localhost"`, 1),
+		"missing limits":        strings.Replace(minimal, `"limits":`, `"limitz":`, 1),
+		"trailing data":         minimal + "{}",
+		"trailing object":       minimal + "null",
+		"trailing brace":        minimal + "}",
+		"trailing bracket":      minimal + "]",
+		"duplicate key":         strings.Replace(minimal, `"name": "t"`, `"name": "t", "name": "u"`, 1),
 		"duplicate nested key": strings.Replace(minimal, `"max_requests_per_minute": 10,`,
 			`"max_requests_per_minute": 10, "max_requests_per_minute": 99,`, 1),
 		"secret as credential_ref": strings.Replace(minimal, `"action": "allow"`,
@@ -189,6 +298,31 @@ func FuzzParse(f *testing.F) {
 	})
 }
 
+func FuzzNormalizeHost(f *testing.F) {
+	for _, host := range []string{
+		"example.com", "Example.COM.", "  API.Example.COM.  ", "[::1]", "127.0.0.1",
+		"::ffff:127.0.0.1", "", "*.example.com", "a..b", "xn--bcher-kva.example",
+	} {
+		f.Add(host)
+	}
+	f.Fuzz(func(t *testing.T, host string) {
+		got, err := NormalizeHost(host)
+		if err != nil {
+			if got != "" {
+				t.Fatalf("NormalizeHost(%q) = %q with error %v", host, got, err)
+			}
+			return
+		}
+		if got == "" {
+			t.Fatalf("NormalizeHost(%q) returned empty host and nil error", host)
+		}
+		again, err := NormalizeHost(got)
+		if err != nil || again != got {
+			t.Fatalf("NormalizeHost not idempotent for %q: first %q, second %q, err %v", host, got, again, err)
+		}
+	})
+}
+
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "nope.json")); err == nil {
 		t.Fatal("missing file should fail")
@@ -200,6 +334,16 @@ func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(bad); err == nil {
 		t.Fatal("truncated file should fail")
 	}
+}
+
+func withRules(t *testing.T, rules string) *Policy {
+	t.Helper()
+	doc := strings.Replace(minimal,
+		`{"id": "allowed", "host": "allowed.test", "action": "allow"}`, rules, 1)
+	if doc == minimal {
+		t.Fatal("test policy rules replacement did not match")
+	}
+	return mustParse(t, doc)
 }
 
 func mustParse(t *testing.T, doc string) *Policy {
