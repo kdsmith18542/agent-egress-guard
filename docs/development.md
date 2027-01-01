@@ -37,6 +37,13 @@ Tests use local servers and generated fake secrets. Do not add tests that call p
 
 Run the demos as described in [PROTOTYPE.md](../PROTOTYPE.md#demos). Each exits with 0 if the guard behaved as expected and 1 if it did not.
 
+## Private notes
+
+Interview notes, testimonials, contact details and other material that should
+not be public belong in `docs/private/`. That folder is ignored by git and is
+not part of the repository or any build. Never put real credentials or customer
+data in tracked files or tests.
+
 ## Continuous integration
 
 [`ci.yml`](../.github/workflows/ci.yml) runs on pushes to `main`, on pull requests and on demand.

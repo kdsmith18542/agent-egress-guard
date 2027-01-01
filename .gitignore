@@ -24,3 +24,6 @@ Thumbs.db
 tmp/
 .tmp/
 
+# Private local notes and customer evidence (never committed)
+/docs/private/
+

@@ -31,6 +31,7 @@
 - Fake-secret test: secret must not appear in server-side request, logs, files or stderr.
 - Limit/loop tests: requests blocked with a clear reason; hard cap stops traffic; false-positive controls.
 - Cleanup tests after success, agent crash and kill switch.
+- Keep interview notes, testimonials and other private material in the git-ignored `docs/private/` folder, never in tracked files.
 - `go test -race ./...`, `go vet ./...`, `gofmt -l .` must be clean.
 
 ## Definition of done
