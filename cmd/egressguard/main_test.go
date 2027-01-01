@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1258,6 +1259,102 @@ func TestRunEndToEndHeaderRedacted(t *testing.T) {
 	if !ok || len(redacted) != 1 || redacted[0] != "redact-key" {
 		t.Fatalf("audit record missing redacted pattern name: %v", rec)
 	}
+}
+
+func isolateUserCache(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("LOCALAPPDATA", base)
+	case "darwin":
+		t.Setenv("HOME", base)
+	default:
+		t.Setenv("XDG_CACHE_HOME", base)
+	}
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(cacheDir, "agent-egress-guard", "sessions")
+}
+
+func TestRunEndToEndDefaultLogRetention(t *testing.T) {
+	t.Run("prunes old default logs", func(t *testing.T) {
+		sessionsDir := isolateUserCache(t)
+		if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		oldLog := filepath.Join(sessionsDir, "old.jsonl")
+		recentLog := filepath.Join(sessionsDir, "recent.jsonl")
+		notes := filepath.Join(sessionsDir, "notes.txt")
+		for _, path := range []string{oldLog, recentLog, notes} {
+			if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		past := time.Now().Add(-48 * time.Hour)
+		if err := os.Chtimes(oldLog, past, past); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(notes, past, past); err != nil {
+			t.Fatal(err)
+		}
+
+		dir := t.TempDir()
+		policyPath := writeE2EPolicy(t, dir)
+		t.Setenv("EG_TEST_HELPER", "7")
+		var out, errb bytes.Buffer
+		code := run([]string{"run", "--policy", policyPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+		if code != 7 {
+			t.Fatalf("run exit = %d, want 7; stderr = %s", code, errb.String())
+		}
+		if _, err := os.Stat(oldLog); !os.IsNotExist(err) {
+			t.Fatalf("old session log was not pruned: stat err %v", err)
+		}
+		for _, keep := range []string{recentLog, notes} {
+			if _, err := os.Stat(keep); err != nil {
+				t.Fatalf("file %s should have been kept: %v", keep, err)
+			}
+		}
+		entries, err := os.ReadDir(sessionsDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var jsonl []string
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".jsonl") {
+				jsonl = append(jsonl, entry.Name())
+			}
+		}
+		if len(jsonl) != 2 {
+			t.Fatalf("got %d jsonl logs (%v), want recent + new session", len(jsonl), jsonl)
+		}
+		newLog := false
+		for _, name := range jsonl {
+			if name != filepath.Base(recentLog) {
+				newLog = true
+			}
+		}
+		if !newLog {
+			t.Fatalf("new default session log was not created: %v", jsonl)
+		}
+	})
+
+	t.Run("audit disabled creates no default log", func(t *testing.T) {
+		sessionsDir := isolateUserCache(t)
+		dir := t.TempDir()
+		policyPath := writePolicyFile(t, dir, e2eNoAuditPolicy)
+		t.Setenv("EG_TEST_HELPER", "7")
+		var out, errb bytes.Buffer
+		code := run([]string{"run", "--policy", policyPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+		if code != 7 {
+			t.Fatalf("run exit = %d, want 7; stderr = %s", code, errb.String())
+		}
+		if _, err := os.Stat(sessionsDir); !os.IsNotExist(err) {
+			t.Fatalf("audit disabled created default session directory: stat err %v", err)
+		}
+	})
 }
 
 func TestRunEndToEndAuditDisabledAndChildEnv(t *testing.T) {
