@@ -29,7 +29,7 @@ Notable changes to Agent Egress Guard. There are no releases or version tags yet
 - Policy JSON with duplicate object keys, at the top level or nested, is rejected instead of letting the last value win.
 - If a session log write fails after opening, the guard prints a warning to stderr when the session exits without changing the command's exit code.
 - Added regression tests for audit log JSONL appends and file permissions, policy trailing data, and proxy/child cleanup after session cancellation.
-- Added fake-agent demo tests (pass/fail secret and loop paths), CLI path/usage-error tests, and end-to-end CLI tests for blocked-request logging, exit code propagation, fake-secret body/path/header handling, redact-action placeholders/audit names, CONNECT allow/deny audit records with listener cleanup, streaming plain-HTTP passthrough, and loop/per-minute 429 limit enforcement without forwarding blocked repeats.
+- Added fake-agent demo tests (pass/fail secret and loop paths), CLI path/usage-error tests, and end-to-end CLI tests for blocked-request logging, exit code propagation, fake-secret body/path/header/query handling, redact-action placeholders/audit names, CONNECT allow/deny audit records with listener cleanup, streaming plain-HTTP passthrough, and loop/per-minute 429 limit enforcement without forwarding blocked repeats.
 
 ### Known limitations
 
