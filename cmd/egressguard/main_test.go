@@ -286,6 +286,42 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(5)
 		}
 		os.Exit(0)
+	case "header-name-secret":
+		secret := os.Getenv("EG_TEST_SECRET")
+		target := os.Getenv("EG_TEST_TARGET")
+		if secret == "" || target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_SECRET or EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req, err := http.NewRequest(http.MethodGet, target+"/v1/header-name-check", nil)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req.Header[secret] = []string{"1"}
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		reason := resp.Header.Get("X-Egressguard-Reason")
+		if resp.StatusCode != http.StatusForbidden || reason == "" {
+			fmt.Fprintf(os.Stderr, "header-name secret response: %d %q\n", resp.StatusCode, reason)
+			os.Exit(4)
+		}
+		if strings.Contains(strings.ToLower(reason), strings.ToLower(secret)) ||
+			strings.Contains(strings.ToLower(string(body)), strings.ToLower(secret)) {
+			fmt.Fprintln(os.Stderr, "secret leaked into response or reason")
+			os.Exit(5)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -480,6 +516,33 @@ const e2eLimitPolicy = `{
     "patterns": [],
     "headers": [],
     "body_scan": false
+  },
+  "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eHeaderNamePolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-header-name-test",
+  "name": "e2e header name test",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "local-upstream", "host": "127.0.0.1", "scheme": "http", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [
+      {"name": "fake-key", "regex": "(?i)sk-fake-[0-9a-f]{32}", "action": "block"}
+    ],
+    "headers": [],
+    "body_scan": true
   },
   "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
 }`
@@ -1074,6 +1137,58 @@ func TestRunEndToEndHeaderRedacted(t *testing.T) {
 	redacted, ok := rec["redacted"].([]any)
 	if !ok || len(redacted) != 1 || redacted[0] != "redact-key" {
 		t.Fatalf("audit record missing redacted pattern name: %v", rec)
+	}
+}
+
+func TestRunEndToEndHeaderNameSecretBlocked(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-fake-" + hex.EncodeToString(raw)
+
+	dir := t.TempDir()
+	policyPath := writePolicyFile(t, dir, e2eHeaderNamePolicy)
+	logPath := filepath.Join(dir, "header-name-secret.jsonl")
+	t.Setenv("EG_TEST_HELPER", "header-name-secret")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	t.Setenv("EG_TEST_SECRET", secret)
+
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("upstream received %d requests, want 0", hits.Load())
+	}
+	if strings.Contains(strings.ToLower(errb.String()), strings.ToLower(secret)) {
+		t.Fatalf("fake secret leaked to stderr: %s", errb.String())
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logText := string(data)
+	if strings.Contains(strings.ToLower(logText), strings.ToLower(secret)) {
+		t.Fatalf("fake secret leaked into audit log: %s", logText)
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	if rec["decision"] != "secret" || rec["rule"] != "pattern:fake-key" ||
+		rec["host"] != "127.0.0.1" || rec["path"] != "/v1/header-name-check" ||
+		rec["status"] != float64(403) {
+		t.Fatalf("unexpected header-name-secret audit record: %v", rec)
 	}
 }
 
