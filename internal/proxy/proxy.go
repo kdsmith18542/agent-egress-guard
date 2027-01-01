@@ -226,6 +226,9 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	out.RequestURI = ""
 	out.URL.User = nil
 	out.Host = r.URL.Host // the Host header names the host the policy checked
+	// Trailers are sent after the body and were not part of the scanned
+	// headers; do not forward them.
+	out.Trailer = nil
 	removeHopHeaders(out.Header)
 	resp, err := s.transport.RoundTrip(out)
 	if err != nil {

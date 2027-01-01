@@ -30,6 +30,9 @@ type Options struct {
 	Stdin   io.Reader
 	Stdout  io.Writer
 	Stderr  io.Writer
+
+	// openLog overrides audit.Open for tests.
+	openLog func(string) (*audit.Log, error)
 }
 
 // proxyVars are set to the guard's URL in the child environment. Existing
@@ -73,11 +76,19 @@ func Run(ctx context.Context, o Options) (int, error) {
 			pruneOld(dir, o.Policy.Audit.RetentionDays, time.Now())
 			logPath = filepath.Join(dir, time.Now().UTC().Format("20060102T150405Z")+"-"+session+".jsonl")
 		}
-		if log, err = audit.Open(logPath); err != nil {
+		openLog := audit.Open
+		if o.openLog != nil {
+			openLog = o.openLog
+		}
+		if log, err = openLog(logPath); err != nil {
 			return 1, fmt.Errorf("open log: %w", err)
 		}
 	}
-	defer func() { _ = log.Close() }()
+	defer func() {
+		if err := log.Close(); err != nil {
+			fmt.Fprintf(o.Stderr, "egressguard: warning: session log could not be written: %v\n", err)
+		}
+	}()
 
 	srv, err := proxy.Start(proxy.Options{Policy: o.Policy, Session: session, Token: token, Log: log})
 	if err != nil {

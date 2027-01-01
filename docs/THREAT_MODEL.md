@@ -27,7 +27,7 @@ For traffic that reaches the proxy:
 | Host, port and scheme rules | Yes | Yes, as scheme `https` |
 | Requests per minute and per session | Each request | Each tunnel |
 | Loop detection | Same method, URL and body | No |
-| Secret patterns | URL, header values, and the body if `body_scan` is on | `block` patterns on the host name |
+| Secret patterns | URL, header names and values, and the body if `body_scan` is on | `block` patterns on the host name |
 
 - **Invalid policies stop the session.** Unknown fields, missing fields, bad patterns and credential references that are not `keychain:` names are errors, and the command does not start.
 - **Deny wins.** If several rules match, deny beats ask and ask beats allow. `ask` is treated as deny.
@@ -61,7 +61,7 @@ For traffic that reaches the proxy:
 ### Secret patterns
 
 - Matching is best-effort. Secrets that are compressed, encoded, split, or not covered by a pattern pass through.
-- Header names are not checked. Request trailers are dropped when `body_scan` is on and forwarded unscanned when it is off.
+- Header names and values are checked. A matching header name is blocked rather than redacted. Request trailers are not forwarded.
 - Responses are not scanned.
 
 ### Policy fields with no effect
@@ -76,7 +76,7 @@ The log is a local JSONL file with the time, session, method, host, port, plain-
 - A secret in a path that matches no pattern is written as it is.
 - On Linux and macOS, new log files have mode `0600` and new folders `0700`. Existing files and folders keep their permissions. On Windows, the log has the permissions of its folder, which by default is in your user profile.
 - Files in the default folder that are older than `retention_days` are deleted when the next logged session starts. Files written with `--log` are not deleted.
-- If the log cannot be opened, the session does not start. If a later write fails, the session goes on without a log and gives no warning.
+- If the log cannot be opened, the session does not start. If a later write fails, later records are dropped and a warning is printed to stderr when the session exits; the command's exit code is unchanged.
 - Requests refused for a missing or wrong token are not logged.
 
 ## Certificates and keys

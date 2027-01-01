@@ -33,9 +33,29 @@ gofmt -l .        # prints nothing when the code is formatted
 
 `go test -race` needs a C compiler. Without one, run `go test ./...`.
 
+The policy loader, destination matcher, host normalization and request scanner
+have fuzz targets (`FuzzParse`, `FuzzDecide`, `FuzzNormalizeHost` and
+`FuzzRequest`) seeded with valid, trailing-token, duplicate-key, malformed-host,
+IPv6, matching and secret-placement cases. CI runs the seed corpus as part of
+`go test`; run longer fuzzing sessions locally with:
+
+```sh
+go test -fuzz=FuzzParse -fuzztime=10s ./internal/policy
+go test -fuzz=FuzzDecide -fuzztime=10s ./internal/policy
+go test -fuzz=FuzzNormalizeHost -fuzztime=10s ./internal/policy
+go test -fuzz=FuzzRequest -fuzztime=10s ./internal/scan
+```
+
 Tests use local servers and generated fake secrets. Do not add tests that call public services or use real keys.
 
 Run the demos as described in [PROTOTYPE.md](../PROTOTYPE.md#demos). Each exits with 0 if the guard behaved as expected and 1 if it did not.
+
+## Private notes
+
+Interview notes, testimonials, contact details and other material that should
+not be public belong in `docs/private/`. That folder is ignored by git and is
+not part of the repository or any build. Never put real credentials or customer
+data in tracked files or tests.
 
 ## Continuous integration
 
