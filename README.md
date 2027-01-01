@@ -1,5 +1,9 @@
 # Agent Egress Guard — Workspace
 
+[![CI](https://github.com/kdsmith18542/agent-egress-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/agent-egress-guard/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/kdsmith18542/agent-egress-guard)](LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/kdsmith18542/agent-egress-guard)](go.mod)
+
 **Working title:** Agent Egress Guard / EgressGuard (placeholder) · **Status:** Watchlist; time-boxed validation required before commitment · **Updated:** 2026-12-15
 
 > A local, deterministic egress guard for AI agents. “Little Snitch for agents,” narrowed to the local-first gap that enterprise credential brokers and cloud sandboxes do not serve.
@@ -25,6 +29,14 @@ AI agents hold credentials, call paid APIs and are exposed to prompt injection. 
 4. [AGENTS.md](AGENTS.md) — instructions and non-negotiables for coding/research agents.
 5. [PROTOTYPE.md](PROTOTYPE.md) — the probe prototype: how to build it, what it enforces and what it does not, and the two demos.
 6. [schemas/egress-policy.schema.json](schemas/egress-policy.schema.json) and [examples/egress-policy.example.json](examples/egress-policy.example.json).
+
+## Documentation
+
+- [Development](docs/development.md) — build, tests, CI matrix and platform status
+- [Prototype](PROTOTYPE.md) — probe build, enforcement and demos
+- [Threat model](docs/THREAT_MODEL.md) — what the cooperative proxy does and does not enforce
+- [Security policy](SECURITY.md) — reporting and scope
+- [Changelog](CHANGELOG.md) — probe state and known limitations
 
 ## First action
 

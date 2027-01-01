@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: egressguard-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-test:
+    name: Go test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-24.04
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: macos-amd64
+            os: macos-26-intel
+          - name: windows-amd64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # The probe uses only the standard library; there is no go.sum to cache.
+          cache: false
+
+      - name: Check formatting
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        shell: bash
+        run: go vet ./...
+
+      - name: Test with race detector
+        shell: bash
+        run: go test -race -count=1 ./...
+
+      - name: Build
+        shell: bash
+        run: go build ./...
+
+  go-checks:
+    name: Go checks
+    if: always()
+    needs: [go-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every Go test job to succeed
+        shell: bash
+        run: |
+          set -euo pipefail
+          results=(
+            "${{ needs.go-test.result }}"
+          )
+          for result in "${results[@]}"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::A required CI job ended as '$result'"
+              exit 1
+            fi
+          done
+          echo "All Go checks passed on Linux amd64/arm64, macOS amd64 and Windows amd64."
