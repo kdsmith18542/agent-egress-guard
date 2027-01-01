@@ -327,6 +327,8 @@ func TestHelperProcess(t *testing.T) {
 		case "loop":
 		case "perminute":
 			allowed = 3
+		case "total":
+			allowed = 2
 		default:
 			fmt.Fprintln(os.Stderr, "bad EG_TEST_LIMIT_MODE")
 			os.Exit(2)
@@ -468,7 +470,7 @@ const e2eLimitPolicy = `{
   "limits": {
     "max_requests_per_minute": %d,
     "max_concurrent_requests": 2,
-    "max_total_requests": 100,
+    "max_total_requests": %d,
     "max_retries_per_request": 0,
     "loop_window_seconds": 60,
     "loop_repeat_threshold": %d
@@ -1184,12 +1186,14 @@ func TestRunEndToEndLimits(t *testing.T) {
 		name       string
 		mode       string
 		perMinute  int
+		total      int
 		loopThresh int
 		allowed    int
 		limitRule  string
 	}{
-		{"loop threshold", "loop", 50, 3, 2, "loop_repeat_threshold"},
-		{"per-minute cap", "perminute", 3, 10, 3, "max_requests_per_minute"},
+		{"loop threshold", "loop", 50, 100, 3, 2, "loop_repeat_threshold"},
+		{"per-minute cap", "perminute", 3, 100, 10, 3, "max_requests_per_minute"},
+		{"total cap", "total", 50, 2, 10, 2, "max_total_requests"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1201,7 +1205,7 @@ func TestRunEndToEndLimits(t *testing.T) {
 			defer upstream.Close()
 
 			dir := t.TempDir()
-			policyPath := writePolicyFile(t, dir, fmt.Sprintf(e2eLimitPolicy, tc.perMinute, tc.loopThresh))
+			policyPath := writePolicyFile(t, dir, fmt.Sprintf(e2eLimitPolicy, tc.perMinute, tc.total, tc.loopThresh))
 			logPath := filepath.Join(dir, "limit.jsonl")
 			t.Setenv("EG_TEST_HELPER", "limit")
 			t.Setenv("EG_TEST_TARGET", upstream.URL)
