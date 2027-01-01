@@ -78,16 +78,6 @@ groups weekly GitHub Actions updates into one PR and updates the SHA and
 comment together. `shell: bash` is used on every runner so the format/vet/test
 commands behave the same on Windows as on Unix.
 
-### Platform status
-
-- Linux amd64 (and WSL2) was verified locally for the probe demos and tests;
-  see `docs/PROBE.md`.
-- Windows was cross-compiled with `GOOS=windows GOARCH=amd64 go build ./...` in
-  the probe notes; native Windows runtime verification is covered by the new
-  CI matrix once it runs on GitHub.
-- Linux arm64 and macOS Intel (amd64) native runs are added by the CI matrix;
-  they were not part of the original local probe verification.
-
 ## Demos and verification
 
 Expected demo behaviour with `examples/probe-policy.json`:
@@ -106,30 +96,14 @@ real credentials or external-network tests to the probe.
 
 ## Releases and packaging
 
-There is no release workflow or version tag for this workspace. It is a
-watchlist probe with a commitment rule: do not build the full product unless
-the probe gate in `ROADMAP.md` produces strong pull. A GitHub release workflow
-is intentionally omitted because there is no versioned artifact, packaging
-format or compatibility promise to publish yet. If the probe passes and a
-release is justified, add a version/tag convention, a manual release workflow
-that builds archives with checksums and provenance, and update `CHANGELOG.md`;
-until then `CHANGELOG.md` records the initial probe state only.
+There is no release workflow or version tag. This is a watchlist probe;
+`CHANGELOG.md` records the initial probe state only.
 
-## Known gaps and follow-ups
+## Limitations
 
-- **CI demo coverage:** `scripts/demo.sh` is a local verification step and is
-  not run in CI; it uses Bash and a fixed local port (`127.0.0.1:18080`). Add a
-  Linux-only CI step if demo drift becomes a risk.
-- **Native platform verification:** Linux amd64 was verified locally; Windows
-  only cross-compiled; macOS Intel and Linux arm64 are added via CI. Confirm
-  the first CI run on all four runners before claiming native support broadly.
-- **Dependencies:** the module is stdlib-only, so Dependabot tracks only GitHub
-  Actions (no `gomod` updates). There is no release workflow or package
-  registry metadata, and `schemas/`/full-MVP docs remain design inputs.
-- **Security automation:** `go vet` and `-race` tests run in CI, but there is
-  no CodeQL/SAST workflow, fuzzing for the policy JSON parser, coverage gate,
-  or signed release/provenance pipeline. `SECURITY.md` is scoped to the probe's
-  cooperative-proxy limitations and GitHub private advisories.
-- **README badges:** not added because `README.md` has uncommitted local edits.
-  After those edits land, add a CI badge for `.github/workflows/ci.yml` and an
-  Apache-2.0 license badge, and link this guide from the README docs list.
+- `scripts/demo.sh` is a local Bash verification script and is not run in CI;
+  it uses port `127.0.0.1:18080`.
+- Dependabot tracks GitHub Actions only; the Go module uses the standard
+  library and has no `go.sum`.
+- CI runs `go vet` and `-race` tests; there is no SAST, fuzzing, coverage gate
+  or release signing.
