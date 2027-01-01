@@ -46,6 +46,6 @@
 go test -race ./...
 go vet ./...
 gofmt -l .
-go run ./cmd/egressguard run --help
+go run ./cmd/egressguard run --help   # exits 0 after printing run flags
 ```
 

@@ -108,6 +108,9 @@ func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	policyPath := fs.String("policy", "", "policy file (required)")
 	logPath := fs.String("log", "", "session log file (default: user cache directory)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
 		return 2
 	}
 	if *policyPath == "" {

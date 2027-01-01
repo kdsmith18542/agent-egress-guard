@@ -26,6 +26,13 @@ func TestRunRefusesInvalidPolicy(t *testing.T) {
 	}
 }
 
+func TestRunHelpExitsZero(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"run", "--help"}, nil, &out, &errb); code != 0 {
+		t.Fatalf("run --help exit = %d, want 0", code)
+	}
+}
+
 func TestDoctorStatesLimits(t *testing.T) {
 	var out bytes.Buffer
 	if code := run([]string{"doctor"}, nil, &out, &out); code != 0 {

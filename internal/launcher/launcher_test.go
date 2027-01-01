@@ -1,9 +1,11 @@
 package launcher
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -27,6 +29,10 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case "exit7":
 		os.Exit(7)
+	case "sleep":
+		fmt.Printf("HTTP_PROXY=%s\n", os.Getenv("HTTP_PROXY"))
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	}
 	os.Exit(3)
 }
@@ -104,6 +110,77 @@ func TestChildGetsProxySettings(t *testing.T) {
 func TestExitCodePropagates(t *testing.T) {
 	if code, _, _, _ := run(t, "exit7"); code != 7 {
 		t.Fatalf("exit %d, want 7", code)
+	}
+}
+
+func TestCancelStopsChildAndProxy(t *testing.T) {
+	p, err := policy.Parse([]byte(pol))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EG_HELPER", "sleep")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	lineCh := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		if sc.Scan() {
+			lineCh <- sc.Text()
+		}
+		for sc.Scan() {
+		}
+	}()
+
+	logPath := filepath.Join(t.TempDir(), "cancel.jsonl")
+	var errb bytes.Buffer
+	type result struct {
+		code int
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, err := Run(ctx, Options{
+			Policy: p, LogPath: logPath, Args: []string{os.Args[0]},
+			Stdout: pw, Stderr: &errb,
+		})
+		_ = pw.Close()
+		done <- result{code, err}
+	}()
+
+	var line string
+	select {
+	case line = <-lineCh:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("child did not report its environment")
+	}
+	_, proxyURL, ok := strings.Cut(line, "=")
+	if !ok {
+		t.Fatalf("unexpected child output %q", line)
+	}
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.Host == "" {
+		t.Fatalf("bad proxy URL %q: %v", proxyURL, err)
+	}
+
+	cancel()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Run returned error: %v", r.err)
+		}
+		if r.code == 0 {
+			t.Fatal("cancelled child exit code = 0")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after cancel")
+	}
+	if c, err := net.DialTimeout("tcp", u.Host, 500*time.Millisecond); err == nil {
+		c.Close()
+		t.Fatal("proxy still listening after cancel")
 	}
 }
 
