@@ -1,8 +1,8 @@
-# Probe prototype (EG-002, EG-003)
+# Prototype reference
 
-This is the small prototype for the one-week probe in [ROADMAP.md](ROADMAP.md#phase-0--one-week-probe). It is not the MVP. It exists to put something in front of the 5 install testers and to record the two demos.
+This describes the trial prototype: its commands, what it enforces and its demos. To install and try it, start with the [tester guide](docs/TESTER_GUIDE.md). For its security limits, see the [threat model](docs/THREAT_MODEL.md).
 
-Go standard library only. No network calls of its own, no telemetry, no system certificate changes.
+It uses only the Go standard library, sends no telemetry and changes no system certificates.
 
 ## Build
 
@@ -18,11 +18,23 @@ This makes `bin/egressguard` and `bin/fakeagent` (`.exe` on Windows).
 egressguard run --policy POLICY.json [--log FILE] -- COMMAND [ARGS...]
 egressguard policy validate POLICY.json
 egressguard doctor
+egressguard version
 ```
 
-`run` starts a proxy on `127.0.0.1` with a random port and a per-session token, sets `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (both letter cases) for the command, removes any inherited `NO_PROXY`, runs the command, and stops the proxy when the command exits. The command's exit code is passed through. An invalid policy stops the session before the command starts.
+`run` starts a proxy on `127.0.0.1` with a random port and a per-session token, sets `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (both letter cases) for the command, removes any inherited `NO_PROXY`, runs the command, and stops the proxy when the command exits. An invalid policy stops the session before the command starts.
 
-The policy file uses the same format as [schemas/egress-policy.schema.json](schemas/egress-policy.schema.json).
+The command's exit code is passed through. Other exit codes:
+
+| Code | Meaning |
+|---|---|
+| 1 | The policy is invalid, or the log or proxy could not be started |
+| 2 | Wrong arguments |
+| 127 | The command could not be started |
+| 130 | The command was ended by a signal (Linux and macOS) |
+
+Ctrl-C ends the session. On Linux and macOS the command gets an interrupt and five seconds to finish. On Windows it is stopped at once.
+
+The policy format is [schemas/egress-policy.schema.json](schemas/egress-policy.schema.json). [examples/coding-agent.policy.json](examples/coding-agent.policy.json) is a starter policy.
 
 ## What it enforces
 
@@ -30,7 +42,7 @@ The policy file uses the same format as [schemas/egress-policy.schema.json](sche
 |---|---|---|
 | Destination allow / deny by host, port, scheme | Yes | Yes |
 | Unknown hosts use `default_action` | Yes | Yes |
-| `ask` | Treated as deny (no prompts yet) | Same |
+| `ask` | Treated as deny (there are no prompts) | Same |
 | Secret patterns (`block` / `redact`) | URL, header values, body when `body_scan` is on | Host name only (block patterns) |
 | Requests per minute, total per session | Yes | Yes (one per tunnel) |
 | Loop detection (same method, URL and body repeated) | Yes | No: contents are not visible |
@@ -40,15 +52,24 @@ Rule order: when several destination rules match, deny wins over ask, and ask wi
 
 Bodies larger than 1 MiB are blocked when `body_scan` is on, rather than forwarded unscanned. A value that can be found but not removed by a `redact` pattern (for example a percent-encoded key) is blocked.
 
-The log holds metadata only: time, session, method, host, port, URL path, decision, rule, reason, status and byte counts. It never holds bodies, header values or query strings, and secret-pattern matches in the host or path are replaced with `[REDACTED:name]`. Logs go to the user's cache directory (`egressguard doctor` prints it), are readable only by the user, and files older than `retention_days` are deleted at the start of the next session.
+The log holds metadata only: time, session, method, host, port, URL path, decision, rule, reason, status and byte counts. It never holds bodies, header values or query strings, and secret-pattern matches in the host or path are replaced with `[REDACTED:name]`. An allowed tunnel is logged when it closes.
+
+Logs go to the user's cache directory, which `egressguard doctor` prints. Files there that are older than `retention_days` are deleted when the next session starts. File permissions are described in the [threat model](docs/THREAT_MODEL.md#log).
 
 ## What it does not enforce
 
-- **This is not a sandbox.** It only sees traffic from programs that honor the proxy settings. A program can unset them, pass `--noproxy`, open its own sockets, or use non-HTTP protocols, and nothing stops it.
-- Nothing inside HTTPS tunnels is inspected (no TLS interception in the probe, by design).
-- `max_concurrent_requests`, `max_retries_per_request`, `max_spend_usd`, credential injection and approvals are read from the policy but not applied.
-- The proxy does not chain to another proxy, so it does not work behind a corporate proxy yet.
-- Go programs (including `fakeagent`) skip proxies for `localhost` and `127.0.0.1` targets on their own, which is why `fakeagent` names the proxy explicitly.
+- **This is not a sandbox.** It sees only traffic from programs that use the proxy settings. A program can unset them, open its own sockets, or use other protocols, and nothing stops it.
+- Nothing inside HTTPS tunnels is inspected.
+- `max_concurrent_requests`, `max_retries_per_request`, `max_spend_usd`, `redaction.headers`, `audit.body_mode`, credential injection and approvals are read from the policy but not applied.
+
+The [threat model](docs/THREAT_MODEL.md#what-is-not-enforced) has the full list.
+
+## Compatibility
+
+- The proxy does not chain to another proxy, so it does not work behind a corporate proxy.
+- Go programs skip proxies for `localhost` and `127.0.0.1`, so `fakeagent` names the proxy explicitly.
+- Node.js programs use the proxy only if they support it themselves or `NODE_USE_ENV_PROXY=1` is set.
+- Plain-HTTP protocol upgrades, such as `ws://` WebSockets sent as ordinary proxy requests, are not supported. WebSockets through a tunnel work like any other tunnel.
 
 ## Demos
 
@@ -83,12 +104,4 @@ bin/egressguard run --policy demos/demo.policy.json -- curl https://example.com
 
 ## Tests
 
-```text
-go test -race ./...
-go vet ./...
-gofmt -l .
-```
-
-Tests use only local test servers and generated fake secrets. They check that fake secrets never reach the upstream, the log or error messages; that denied hosts are never contacted; that the proxy listens on loopback only and needs its token; that proxy credentials are not forwarded; and that the listener and open tunnels are gone when the session ends.
-
-Not yet tested on Windows 11 or WSL2; the code builds for Windows.
+See [docs/development.md](docs/development.md#build-and-test). Tests and demos run in CI on Linux, macOS and Windows. WSL2 is not tested.

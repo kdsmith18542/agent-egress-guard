@@ -230,5 +230,5 @@ Individual developers are price-sensitive. The product must be genuinely useful 
 
 ## 16. References
 
-See [RESEARCH.md](RESEARCH.md). Broader context in [the research brief](../../ai-cyber-go-opportunity-brief.md), especially Section 9.
+See [RESEARCH.md](RESEARCH.md).
 
