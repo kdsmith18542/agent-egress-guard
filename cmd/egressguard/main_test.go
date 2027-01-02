@@ -651,6 +651,28 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(5)
 		}
 		os.Exit(0)
+	case "connect-secret-host":
+		secret := os.Getenv("EG_TEST_SECRET")
+		if secret == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_SECRET")
+			os.Exit(2)
+		}
+		client, err := helperProxyTLSClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get("https://" + secret + ".wild.test/")
+		if err == nil {
+			_ = resp.Body.Close()
+			fmt.Fprintln(os.Stderr, "CONNECT to secret hostname unexpectedly succeeded")
+			os.Exit(3)
+		}
+		if !strings.Contains(err.Error(), "Forbidden") {
+			fmt.Fprintf(os.Stderr, "CONNECT secret host error = %v, want Forbidden\n", err)
+			os.Exit(4)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -794,6 +816,33 @@ const e2ePolicy = `{
       {"name": "fake-key", "regex": "sk-fake-[0-9a-f]{32}", "action": "block"}
     ],
     "headers": ["Authorization"],
+    "body_scan": true
+  },
+  "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eConnectSecretHostPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-connect-secret-host",
+  "name": "e2e connect secret host",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "wild-allowed", "host": "*.wild.test", "scheme": "https", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [
+      {"name": "fake-key", "regex": "sk-fake-[0-9a-f]{32}", "action": "block"}
+    ],
+    "headers": [],
     "body_scan": true
   },
   "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
@@ -2088,6 +2137,50 @@ func TestRunEndToEndOversizedBodyBlocked(t *testing.T) {
 		rec["host"] != "127.0.0.1" || rec["path"] != "/v1/large" ||
 		rec["status"] != float64(403) {
 		t.Fatalf("unexpected oversized-body audit record: %v", rec)
+	}
+}
+
+func TestRunEndToEndConnectHostSecretRejected(t *testing.T) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-fake-" + hex.EncodeToString(raw)
+
+	dir := t.TempDir()
+	policyPath := writePolicyFile(t, dir, e2eConnectSecretHostPolicy)
+	logPath := filepath.Join(dir, "connect-secret-host.jsonl")
+	t.Setenv("EG_TEST_HELPER", "connect-secret-host")
+	t.Setenv("EG_TEST_SECRET", secret)
+
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if strings.Contains(strings.ToLower(errb.String()), strings.ToLower(secret)) {
+		t.Fatalf("fake secret leaked to stderr: %s", errb.String())
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logText := string(data)
+	if strings.Contains(strings.ToLower(logText), strings.ToLower(secret)) {
+		t.Fatalf("fake secret leaked into audit log: %s", logText)
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	reason, _ := rec["reason"].(string)
+	if rec["kind"] != "connect" || rec["method"] != "CONNECT" ||
+		rec["decision"] != "secret" || rec["rule"] != "pattern:fake-key" ||
+		rec["host"] != "[REDACTED:fake-key].wild.test" || rec["port"] != float64(443) ||
+		rec["status"] != float64(403) || rec["uninspected"] != true ||
+		!strings.Contains(reason, "host name matched secret pattern fake-key") {
+		t.Fatalf("unexpected connect secret-host audit record: %v", rec)
 	}
 }
 
