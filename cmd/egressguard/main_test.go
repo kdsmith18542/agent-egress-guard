@@ -732,6 +732,36 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(4)
 		}
 		os.Exit(7)
+	case "body-mode-full":
+		target := os.Getenv("EG_TEST_TARGET")
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req, err := http.NewRequest(http.MethodPost, target+"/v1/meta?q=query-only-value", strings.NewReader("request-body-value"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req.Header.Set("Content-Type", "text/plain")
+		req.Header.Set("X-Meta-Test", "header-only-value")
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(body) != "response-body-value" {
+			fmt.Fprintf(os.Stderr, "body-mode-full response: %d %q\n", resp.StatusCode, body)
+			os.Exit(4)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -1059,6 +1089,31 @@ const e2eAskPolicy = `{
     "body_scan": false
   },
   "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eBodyModeFullPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-body-mode-full",
+  "name": "e2e body mode full",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "local-upstream", "host": "127.0.0.1", "scheme": "http", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [],
+    "headers": ["Authorization"],
+    "body_scan": false
+  },
+  "audit": {"enabled": true, "body_mode": "full", "retention_days": 1}
 }`
 
 const e2eNoAuditPolicy = `{
@@ -2337,6 +2392,55 @@ func TestRunEndToEndNonzeroExitCleanup(t *testing.T) {
 	}
 }
 
+func TestRunEndToEndAuditBodyModeFullMetadataOnly(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "response-body-value")
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	policyPath := writePolicyFile(t, dir, e2eBodyModeFullPolicy)
+	logPath := filepath.Join(dir, "body-mode-full.jsonl")
+	t.Setenv("EG_TEST_HELPER", "body-mode-full")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("upstream received %d requests, want 1", hits.Load())
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logText := string(data)
+	for _, forbidden := range []string{
+		"query-only-value", "header-only-value", "request-body-value", "response-body-value",
+	} {
+		if strings.Contains(logText, forbidden) {
+			t.Fatalf("audit log leaked %q despite metadata-only guarantee: %s", forbidden, logText)
+		}
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	if rec["decision"] != "allow" || rec["host"] != "127.0.0.1" ||
+		rec["path"] != "/v1/meta" || rec["status"] != float64(200) {
+		t.Fatalf("unexpected body-mode-full audit record: %v", rec)
+	}
+	for _, key := range []string{"body", "headers", "header", "query", "request_body", "response_body"} {
+		if _, ok := rec[key]; ok {
+			t.Fatalf("audit record contains forbidden field %q: %v", key, rec)
+		}
+	}
+}
+
 func TestRunEndToEndDefaultAskDenied(t *testing.T) {
 	dir := t.TempDir()
 	policyPath := writePolicyFile(t, dir, e2eAskPolicy)
@@ -2846,5 +2950,21 @@ func TestDoctorStatesLimits(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "not a sandbox") {
 		t.Fatal("doctor must say this is not a sandbox")
+	}
+}
+
+func TestDoctorListsUnenforcedPolicyFields(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"doctor"}, nil, &out, &out); code != 0 {
+		t.Fatal(code)
+	}
+	text := out.String()
+	for _, field := range []string{
+		"max_concurrent_requests", "max_retries_per_request", "max_spend_usd",
+		"redaction.headers", "audit.body_mode", "credential injection", "approval",
+	} {
+		if !strings.Contains(text, field) {
+			t.Fatalf("doctor output missing unenforced field %q:\n%s", field, text)
+		}
 	}
 }
