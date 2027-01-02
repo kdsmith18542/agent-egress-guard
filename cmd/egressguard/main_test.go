@@ -357,6 +357,48 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(4)
 		}
 		os.Exit(0)
+	case "ask-check":
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get("http://blocked.invalid/ask-path")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		reason := resp.Header.Get("X-Egressguard-Reason")
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(reason, "ask is denied") {
+			fmt.Fprintf(os.Stderr, "default ask response: %d %q\n", resp.StatusCode, reason)
+			os.Exit(4)
+		}
+		os.Exit(0)
+	case "invalid-host":
+		target := os.Getenv("EG_TEST_TARGET")
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get(target)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || resp.Header.Get("X-Egressguard-Reason") == "" {
+			fmt.Fprintf(os.Stderr, "invalid host response: %d %q\n", resp.StatusCode, resp.Header.Get("X-Egressguard-Reason"))
+			os.Exit(4)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -545,6 +587,31 @@ const e2eLimitPolicy = `{
     "max_retries_per_request": 0,
     "loop_window_seconds": 60,
     "loop_repeat_threshold": %d
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [],
+    "headers": [],
+    "body_scan": false
+  },
+  "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eAskPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-ask-test",
+  "name": "e2e ask test",
+  "default_action": "ask",
+  "destinations": [
+    {"id": "metadata-endpoint", "host": "169.254.169.254", "scheme": "any", "action": "deny"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
   },
   "redaction": {
     "enabled": true,
@@ -1277,6 +1344,67 @@ func isolateUserCache(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(cacheDir, "agent-egress-guard", "sessions")
+}
+
+func TestRunEndToEndDefaultAskDenied(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := writePolicyFile(t, dir, e2eAskPolicy)
+	logPath := filepath.Join(dir, "ask.jsonl")
+	t.Setenv("EG_TEST_HELPER", "ask-check")
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	reason, _ := rec["reason"].(string)
+	if rec["decision"] != "deny" || rec["rule"] != "default" ||
+		rec["host"] != "blocked.invalid" || rec["path"] != "/ask-path" ||
+		rec["status"] != float64(403) || !strings.Contains(reason, "ask is denied") {
+		t.Fatalf("unexpected ask audit record: %v", rec)
+	}
+}
+
+func TestRunEndToEndInvalidHostRejected(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+	u, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidTarget := "http://127.1:" + u.Port() + "/invalid-host-path"
+
+	dir := t.TempDir()
+	policyPath := writeE2EPolicy(t, dir)
+	logPath := filepath.Join(dir, "invalid-host.jsonl")
+	t.Setenv("EG_TEST_HELPER", "invalid-host")
+	t.Setenv("EG_TEST_TARGET", invalidTarget)
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("upstream received %d requests, want 0", hits.Load())
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	reason, _ := rec["reason"].(string)
+	if rec["decision"] != "deny" || rec["rule"] != "invalid-host" ||
+		rec["status"] != float64(403) || !strings.Contains(reason, "numeric top-level label") {
+		t.Fatalf("unexpected invalid-host audit record: %v", rec)
+	}
 }
 
 func TestRunEndToEndDefaultLogRetention(t *testing.T) {
