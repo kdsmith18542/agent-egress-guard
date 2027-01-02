@@ -1,8 +1,9 @@
 # Agent Egress Guard
 
 [![CI](https://github.com/kdsmith18542/agent-egress-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/agent-egress-guard/actions/workflows/ci.yml)
-[![License](https://img.shields.io/github/license/kdsmith18542/agent-egress-guard)](LICENSE)
+[![License](https://img.shields.io/github/license/kdsmith18542/agent-egress-guard?color=blue)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/kdsmith18542/agent-egress-guard)](go.mod)
+[![Security Policy](https://img.shields.io/badge/security-policy-blue.svg)](SECURITY.md)
 
 Agent Egress Guard runs an AI agent, or any other command, behind a local proxy and checks where it connects. You decide in a policy file which hosts it may reach and how many requests it may make. Everything runs on your machine: no account, no telemetry.
 
