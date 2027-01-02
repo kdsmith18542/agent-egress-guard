@@ -399,6 +399,34 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(4)
 		}
 		os.Exit(0)
+	case "no-auth":
+		target := os.Getenv("EG_TEST_TARGET")
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		proxyURL, err := url.Parse(os.Getenv("HTTP_PROXY"))
+		if err != nil || proxyURL.Host == "" {
+			fmt.Fprintln(os.Stderr, "bad HTTP_PROXY")
+			os.Exit(2)
+		}
+		proxyURL.User = nil
+		client := &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		}
+		resp, err := client.Get(target + "/unauthorized")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusProxyAuthRequired {
+			fmt.Fprintf(os.Stderr, "unauthenticated proxy request got %d, want 407\n", resp.StatusCode)
+			os.Exit(4)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -1344,6 +1372,40 @@ func isolateUserCache(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(cacheDir, "agent-egress-guard", "sessions")
+}
+
+func TestRunEndToEndProxyAuthRequiredNotLogged(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	policyPath := writeE2EPolicy(t, dir)
+	logPath := filepath.Join(dir, "no-auth.jsonl")
+	t.Setenv("EG_TEST_HELPER", "no-auth")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("upstream received %d requests, want 0", hits.Load())
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 0 {
+		t.Fatalf("unauthenticated proxy request was logged: %v", records)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("audit log is not empty: %q", data)
+	}
 }
 
 func TestRunEndToEndDefaultAskDenied(t *testing.T) {
