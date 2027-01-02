@@ -427,6 +427,59 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(4)
 		}
 		os.Exit(0)
+	case "expect-403":
+		target := os.Getenv("EG_TEST_TARGET")
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get(target)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || resp.Header.Get("X-Egressguard-Reason") == "" {
+			fmt.Fprintf(os.Stderr, "expected 403, got %d %q\n", resp.StatusCode, resp.Header.Get("X-Egressguard-Reason"))
+			os.Exit(4)
+		}
+		os.Exit(0)
+	case "oversize-body":
+		target := os.Getenv("EG_TEST_TARGET")
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req, err := http.NewRequest(http.MethodPost, target+"/v1/large", strings.NewReader(strings.Repeat("a", (1<<20)+1)))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		reason := resp.Header.Get("X-Egressguard-Reason")
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(reason, "cannot be scanned") {
+			fmt.Fprintf(os.Stderr, "oversized body response: %d %q\n", resp.StatusCode, reason)
+			os.Exit(4)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -615,6 +668,31 @@ const e2eLimitPolicy = `{
     "max_retries_per_request": 0,
     "loop_window_seconds": 60,
     "loop_repeat_threshold": %d
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [],
+    "headers": [],
+    "body_scan": false
+  },
+  "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eDestinationPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-destination-test",
+  "name": "e2e destination test",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "local-upstream", "host": "127.0.0.1", "ports": [%d], "scheme": "%s", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
   },
   "redaction": {
     "enabled": true,
@@ -1405,6 +1483,125 @@ func TestRunEndToEndProxyAuthRequiredNotLogged(t *testing.T) {
 	}
 	if len(data) != 0 {
 		t.Fatalf("audit log is not empty: %q", data)
+	}
+}
+
+func urlPort(t *testing.T, rawURL string) int {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func TestRunEndToEndDestinationMismatch(t *testing.T) {
+	t.Run("wrong port", func(t *testing.T) {
+		var allowedHits, wrongHits atomic.Int64
+		allowed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			allowedHits.Add(1)
+			_, _ = io.WriteString(w, "allowed")
+		}))
+		defer allowed.Close()
+		wrong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			wrongHits.Add(1)
+			_, _ = io.WriteString(w, "wrong")
+		}))
+		defer wrong.Close()
+
+		dir := t.TempDir()
+		policyPath := writePolicyFile(t, dir, fmt.Sprintf(e2eDestinationPolicy, urlPort(t, allowed.URL), "http"))
+		logPath := filepath.Join(dir, "wrong-port.jsonl")
+		t.Setenv("EG_TEST_HELPER", "expect-403")
+		t.Setenv("EG_TEST_TARGET", wrong.URL+"/wrong-port")
+		var out, errb bytes.Buffer
+		code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+		if code != 0 {
+			t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+		}
+		if allowedHits.Load() != 0 || wrongHits.Load() != 0 {
+			t.Fatalf("upstream contacted: allowed=%d wrong=%d", allowedHits.Load(), wrongHits.Load())
+		}
+		records := readAuditRecords(t, logPath)
+		if len(records) != 1 {
+			t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+		}
+		rec := records[0]
+		if rec["decision"] != "deny" || rec["rule"] != "default" ||
+			rec["host"] != "127.0.0.1" || rec["path"] != "/wrong-port" ||
+			rec["status"] != float64(403) {
+			t.Fatalf("unexpected wrong-port audit record: %v", rec)
+		}
+	})
+
+	t.Run("wrong scheme", func(t *testing.T) {
+		var hits atomic.Int64
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			_, _ = io.WriteString(w, "upstream")
+		}))
+		defer upstream.Close()
+
+		dir := t.TempDir()
+		policyPath := writePolicyFile(t, dir, fmt.Sprintf(e2eDestinationPolicy, urlPort(t, upstream.URL), "https"))
+		logPath := filepath.Join(dir, "wrong-scheme.jsonl")
+		t.Setenv("EG_TEST_HELPER", "expect-403")
+		t.Setenv("EG_TEST_TARGET", upstream.URL+"/wrong-scheme")
+		var out, errb bytes.Buffer
+		code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+		if code != 0 {
+			t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("upstream received %d requests, want 0", hits.Load())
+		}
+		records := readAuditRecords(t, logPath)
+		if len(records) != 1 {
+			t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+		}
+		rec := records[0]
+		if rec["decision"] != "deny" || rec["rule"] != "default" ||
+			rec["host"] != "127.0.0.1" || rec["path"] != "/wrong-scheme" ||
+			rec["status"] != float64(403) {
+			t.Fatalf("unexpected wrong-scheme audit record: %v", rec)
+		}
+	})
+}
+
+func TestRunEndToEndOversizedBodyBlocked(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	policyPath := writeE2EPolicy(t, dir)
+	logPath := filepath.Join(dir, "oversize.jsonl")
+	t.Setenv("EG_TEST_HELPER", "oversize-body")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("upstream received %d requests, want 0", hits.Load())
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	if rec["decision"] != "secret" || rec["rule"] != "body_scan" ||
+		rec["host"] != "127.0.0.1" || rec["path"] != "/v1/large" ||
+		rec["status"] != float64(403) {
+		t.Fatalf("unexpected oversized-body audit record: %v", rec)
 	}
 }
 
