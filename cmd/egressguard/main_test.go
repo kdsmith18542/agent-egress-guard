@@ -673,6 +673,65 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(4)
 		}
 		os.Exit(0)
+	case "loop-false-positive":
+		target := os.Getenv("EG_TEST_TARGET")
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		send := func(path, body string, want int) {
+			req, err := http.NewRequest(http.MethodPost, target+path, strings.NewReader(body))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := client.Do(req)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(3)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != want {
+				fmt.Fprintf(os.Stderr, "%s %s got %d, want %d\n", path, body, resp.StatusCode, want)
+				os.Exit(4)
+			}
+		}
+		send("/v1/charge", `{"amount":1}`, http.StatusOK)
+		send("/v1/charge", `{"amount":1}`, http.StatusOK)
+		send("/v1/charge", `{"amount":1}`, http.StatusTooManyRequests)
+		send("/v1/charge", `{"amount":2}`, http.StatusOK)
+		send("/v1/other", `{"amount":1}`, http.StatusOK)
+		os.Exit(0)
+	case "request-exit7":
+		target := os.Getenv("EG_TEST_TARGET")
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get(target + "/before-exit")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fmt.Fprintf(os.Stderr, "request before nonzero exit got %d\n", resp.StatusCode)
+			os.Exit(4)
+		}
+		os.Exit(7)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -2181,6 +2240,100 @@ func TestRunEndToEndConnectHostSecretRejected(t *testing.T) {
 		rec["status"] != float64(403) || rec["uninspected"] != true ||
 		!strings.Contains(reason, "host name matched secret pattern fake-key") {
 		t.Fatalf("unexpected connect secret-host audit record: %v", rec)
+	}
+}
+
+func TestRunEndToEndLoopFalsePositiveControl(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	policyPath := writePolicyFile(t, dir, fmt.Sprintf(e2eLimitPolicy, 50, 100, 3))
+	logPath := filepath.Join(dir, "loop-fp.jsonl")
+	t.Setenv("EG_TEST_HELPER", "loop-false-positive")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if hits.Load() != 4 {
+		t.Fatalf("upstream received %d requests, want 4", hits.Load())
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 5 {
+		t.Fatalf("got %d audit records, want 5: %v", len(records), records)
+	}
+	allowed, limited := 0, 0
+	allowedPaths := map[string]int{}
+	for _, rec := range records {
+		switch rec["decision"] {
+		case "allow":
+			allowed++
+			if rec["status"] != float64(200) || rec["host"] != "127.0.0.1" {
+				t.Fatalf("unexpected allow record: %v", rec)
+			}
+			path, _ := rec["path"].(string)
+			allowedPaths[path]++
+		case "limit":
+			limited++
+			if rec["rule"] != "loop_repeat_threshold" || rec["status"] != float64(429) || rec["path"] != "/v1/charge" {
+				t.Fatalf("unexpected limit record: %v", rec)
+			}
+		default:
+			t.Fatalf("unexpected audit record: %v", rec)
+		}
+	}
+	if allowed != 4 || limited != 1 {
+		t.Fatalf("decisions allow=%d limit=%d, want 4 and 1: %v", allowed, limited, records)
+	}
+	if allowedPaths["/v1/charge"] != 3 || allowedPaths["/v1/other"] != 1 {
+		t.Fatalf("unexpected allowed path counts: %v", allowedPaths)
+	}
+}
+
+func TestRunEndToEndNonzeroExitCleanup(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "upstream-ok")
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	policyPath := writeE2EPolicy(t, dir)
+	logPath := filepath.Join(dir, "nonzero.jsonl")
+	t.Setenv("EG_TEST_HELPER", "request-exit7")
+	t.Setenv("EG_TEST_TARGET", upstream.URL)
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 7 {
+		t.Fatalf("run exit = %d, want 7; stderr = %s", code, errb.String())
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("upstream received %d requests, want 1", hits.Load())
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 || records[0]["decision"] != "allow" ||
+		records[0]["path"] != "/before-exit" || records[0]["status"] != float64(200) {
+		t.Fatalf("unexpected audit records after nonzero exit: %v", records)
+	}
+	stderrText := errb.String()
+	idx := strings.Index(stderrText, "proxy on ")
+	if idx < 0 {
+		t.Fatalf("proxy address missing from stderr: %q", stderrText)
+	}
+	addr := stderrText[idx+len("proxy on "):]
+	if end := strings.IndexAny(addr, " \t\r\n"); end >= 0 {
+		addr = addr[:end]
+	}
+	if conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond); err == nil {
+		conn.Close()
+		t.Fatalf("proxy still listening at %s after nonzero child exit", addr)
 	}
 }
 
