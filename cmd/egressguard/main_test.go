@@ -480,6 +480,84 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(4)
 		}
 		os.Exit(0)
+	case "redaction-disabled":
+		secret := os.Getenv("EG_TEST_SECRET")
+		target := os.Getenv("EG_TEST_TARGET")
+		if secret == "" || target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_SECRET or EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req, err := http.NewRequest(http.MethodPost, target+"/v1/no-redact?q="+url.QueryEscape(secret), strings.NewReader(`{"note":"`+secret+`"}`))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Api-Key", secret)
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fmt.Fprintf(os.Stderr, "redaction-disabled request got %d\n", resp.StatusCode)
+			os.Exit(4)
+		}
+		os.Exit(0)
+	case "body-scan-off":
+		secret := os.Getenv("EG_TEST_SECRET")
+		target := os.Getenv("EG_TEST_TARGET")
+		if secret == "" || target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_SECRET or EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req, err := http.NewRequest(http.MethodPost, target+"/v1/body-only", strings.NewReader(`{"note":"`+secret+`"}`))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fmt.Fprintf(os.Stderr, "body-scan-off body request got %d\n", resp.StatusCode)
+			os.Exit(4)
+		}
+		req, err = http.NewRequest(http.MethodGet, target+"/v1/header-block", nil)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		req.Header.Set("X-Api-Key", secret)
+		resp, err = client.Do(req)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			fmt.Fprintf(os.Stderr, "body-scan-off header request got %d\n", resp.StatusCode)
+			os.Exit(5)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -673,6 +751,60 @@ const e2eLimitPolicy = `{
     "enabled": true,
     "patterns": [],
     "headers": [],
+    "body_scan": false
+  },
+  "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eRedactionDisabledPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-redaction-disabled",
+  "name": "e2e redaction disabled",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "local-upstream", "host": "127.0.0.1", "scheme": "http", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
+  },
+  "redaction": {
+    "enabled": false,
+    "patterns": [
+      {"name": "fake-key", "regex": "sk-fake-[0-9a-f]{32}", "action": "block"}
+    ],
+    "headers": ["Authorization"],
+    "body_scan": true
+  },
+  "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
+}`
+
+const e2eBodyScanOffPolicy = `{
+  "schema_version": "0.1.0",
+  "policy_id": "policy:e2e-body-scan-off",
+  "name": "e2e body scan off",
+  "default_action": "deny",
+  "destinations": [
+    {"id": "local-upstream", "host": "127.0.0.1", "scheme": "http", "action": "allow"}
+  ],
+  "limits": {
+    "max_requests_per_minute": 50,
+    "max_concurrent_requests": 2,
+    "max_total_requests": 100,
+    "max_retries_per_request": 0,
+    "loop_window_seconds": 60,
+    "loop_repeat_threshold": 5
+  },
+  "redaction": {
+    "enabled": true,
+    "patterns": [
+      {"name": "fake-key", "regex": "sk-fake-[0-9a-f]{32}", "action": "block"}
+    ],
+    "headers": ["Authorization"],
     "body_scan": false
   },
   "audit": {"enabled": true, "body_mode": "none", "retention_days": 1}
@@ -1497,6 +1629,131 @@ func urlPort(t *testing.T, rawURL string) int {
 		t.Fatal(err)
 	}
 	return port
+}
+
+func TestRunEndToEndRedactionDisabledAndBodyScanScoped(t *testing.T) {
+	type capture struct {
+		query  string
+		header string
+		body   string
+	}
+
+	t.Run("redaction disabled forwards matching content", func(t *testing.T) {
+		var hits atomic.Int64
+		capCh := make(chan capture, 1)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			b, _ := io.ReadAll(r.Body)
+			capCh <- capture{query: r.URL.Query().Get("q"), header: r.Header.Get("X-Api-Key"), body: string(b)}
+			_, _ = io.WriteString(w, "upstream-ok")
+		}))
+		defer upstream.Close()
+
+		raw := make([]byte, 16)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		secret := "sk-fake-" + hex.EncodeToString(raw)
+
+		dir := t.TempDir()
+		policyPath := writePolicyFile(t, dir, e2eRedactionDisabledPolicy)
+		logPath := filepath.Join(dir, "redaction-disabled.jsonl")
+		t.Setenv("EG_TEST_HELPER", "redaction-disabled")
+		t.Setenv("EG_TEST_TARGET", upstream.URL)
+		t.Setenv("EG_TEST_SECRET", secret)
+
+		var out, errb bytes.Buffer
+		code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+		if code != 0 {
+			t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("upstream received %d requests, want 1", hits.Load())
+		}
+		got := <-capCh
+		if !strings.Contains(got.query, secret) || !strings.Contains(got.header, secret) || !strings.Contains(got.body, secret) {
+			t.Fatalf("disabled redaction changed content: %+v", got)
+		}
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), secret) {
+			t.Fatalf("secret leaked into audit log: %s", data)
+		}
+		records := readAuditRecords(t, logPath)
+		if len(records) != 1 || records[0]["decision"] != "allow" || records[0]["status"] != float64(200) {
+			t.Fatalf("unexpected audit records: %v", records)
+		}
+	})
+
+	t.Run("body scan off skips body but blocks headers", func(t *testing.T) {
+		var hits atomic.Int64
+		bodyCh := make(chan string, 1)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			b, _ := io.ReadAll(r.Body)
+			bodyCh <- string(b)
+			_, _ = io.WriteString(w, "upstream-ok")
+		}))
+		defer upstream.Close()
+
+		raw := make([]byte, 16)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		secret := "sk-fake-" + hex.EncodeToString(raw)
+
+		dir := t.TempDir()
+		policyPath := writePolicyFile(t, dir, e2eBodyScanOffPolicy)
+		logPath := filepath.Join(dir, "body-scan-off.jsonl")
+		t.Setenv("EG_TEST_HELPER", "body-scan-off")
+		t.Setenv("EG_TEST_TARGET", upstream.URL)
+		t.Setenv("EG_TEST_SECRET", secret)
+
+		var out, errb bytes.Buffer
+		code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+		if code != 0 {
+			t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("upstream received %d requests, want 1", hits.Load())
+		}
+		if got := <-bodyCh; !strings.Contains(got, secret) {
+			t.Fatalf("body-scan-off body did not reach upstream: %q", got)
+		}
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), secret) {
+			t.Fatalf("secret leaked into audit log: %s", data)
+		}
+		records := readAuditRecords(t, logPath)
+		if len(records) != 2 {
+			t.Fatalf("got %d audit records, want 2: %v", len(records), records)
+		}
+		var allowed, blocked bool
+		for _, rec := range records {
+			switch rec["decision"] {
+			case "allow":
+				allowed = true
+				if rec["path"] != "/v1/body-only" || rec["status"] != float64(200) {
+					t.Fatalf("unexpected allow record: %v", rec)
+				}
+			case "secret":
+				blocked = true
+				if rec["rule"] != "pattern:fake-key" || rec["path"] != "/v1/header-block" || rec["status"] != float64(403) {
+					t.Fatalf("unexpected secret record: %v", rec)
+				}
+			default:
+				t.Fatalf("unexpected audit record: %v", rec)
+			}
+		}
+		if !allowed || !blocked {
+			t.Fatalf("missing expected audit records: %v", records)
+		}
+	})
 }
 
 func TestRunEndToEndDestinationMismatch(t *testing.T) {
