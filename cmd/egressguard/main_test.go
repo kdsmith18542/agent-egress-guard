@@ -558,6 +558,30 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(5)
 		}
 		os.Exit(0)
+	case "expect-502":
+		target := os.Getenv("EG_TEST_TARGET")
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "missing EG_TEST_TARGET")
+			os.Exit(2)
+		}
+		client, err := helperProxyClient()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		resp, err := client.Get(target)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		reason := resp.Header.Get("X-Egressguard-Reason")
+		if resp.StatusCode != http.StatusBadGateway || !strings.Contains(reason, "upstream request failed") || !strings.Contains(string(body), "upstream request failed") {
+			fmt.Fprintf(os.Stderr, "dial failure response: %d %q %q\n", resp.StatusCode, reason, body)
+			os.Exit(4)
+		}
+		os.Exit(0)
 	case "stream":
 		target := os.Getenv("EG_TEST_TARGET")
 		marker := os.Getenv("EG_TEST_STREAM_MARKER")
@@ -1754,6 +1778,65 @@ func TestRunEndToEndRedactionDisabledAndBodyScanScoped(t *testing.T) {
 			t.Fatalf("missing expected audit records: %v", records)
 		}
 	})
+}
+
+func TestRunEndToEndUpstreamDialFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPort := ln.Addr().(*net.TCPAddr).Port
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var otherHits atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		_, _ = io.WriteString(w, "other")
+	}))
+	defer other.Close()
+
+	dir := t.TempDir()
+	policyPath := writePolicyFile(t, dir, fmt.Sprintf(e2eDestinationPolicy, closedPort, "http"))
+	logPath := filepath.Join(dir, "dial-failure.jsonl")
+	t.Setenv("EG_TEST_HELPER", "expect-502")
+	t.Setenv("EG_TEST_TARGET", fmt.Sprintf("http://127.0.0.1:%d/dial-failure", closedPort))
+
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--policy", policyPath, "--log", logPath, "--", os.Args[0], "-test.run=TestHelperProcess"}, nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr = %s", code, errb.String())
+	}
+	if otherHits.Load() != 0 {
+		t.Fatalf("unrelated host received %d requests, want 0", otherHits.Load())
+	}
+	records := readAuditRecords(t, logPath)
+	if len(records) != 1 {
+		t.Fatalf("got %d audit records, want 1: %v", len(records), records)
+	}
+	rec := records[0]
+	reason, _ := rec["reason"].(string)
+	if rec["decision"] != "error" || rec["rule"] != "local-upstream" ||
+		rec["host"] != "127.0.0.1" || rec["port"] != float64(closedPort) ||
+		rec["path"] != "/dial-failure" || rec["status"] != float64(502) ||
+		!strings.Contains(reason, "upstream request failed") {
+		t.Fatalf("unexpected dial-failure audit record: %v", rec)
+	}
+
+	stderrText := errb.String()
+	idx := strings.Index(stderrText, "proxy on ")
+	if idx < 0 {
+		t.Fatalf("proxy address missing from stderr: %q", stderrText)
+	}
+	addr := stderrText[idx+len("proxy on "):]
+	if end := strings.IndexAny(addr, " \t\r\n"); end >= 0 {
+		addr = addr[:end]
+	}
+	if conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond); err == nil {
+		conn.Close()
+		t.Fatalf("proxy still listening at %s after run", addr)
+	}
 }
 
 func TestRunEndToEndDestinationMismatch(t *testing.T) {
